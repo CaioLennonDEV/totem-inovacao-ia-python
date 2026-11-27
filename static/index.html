@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Totem de Inovação — Unimed</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="workspace-layout">
+    <aside id="matrix-panel" class="matrix-panel" aria-hidden="true" aria-label="Matriz de Validação da Ideia">
+      <div class="matrix-header">
+        <div class="matrix-title-group">
+          <span class="matrix-icon" aria-hidden="true">📊</span>
+          <div>
+            <h2>Matriz de Validação da Ideia</h2>
+            <p id="matrix-subtitle" class="matrix-subtitle">Resumo estruturado da solução</p>
+          </div>
+        </div>
+        <div class="matrix-actions">
+          <button id="matrix-copy-btn" type="button" class="btn-matrix-action" title="Copiar matriz">
+            Copiar
+          </button>
+          <button id="matrix-close-btn" type="button" class="diag-close-btn" aria-label="Fechar painel da matriz" title="Fechar">
+            ✕
+          </button>
+        </div>
+      </div>
+
+      <div id="matrix-body" class="matrix-body">
+        <!-- Cards da Matriz 1..4 inseridos dinamicamente via app.js -->
+      </div>
+    </aside>
+
+    <div class="app-shell">
+      <header class="app-header">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.14"/>
+              <path d="M12 6v12M6 12h12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1>Totem de Inovação</h1>
+            <span id="stage-badge" class="stage-badge" title="Estágio atual da conversa">0_chegada</span>
+          </div>
+        </div>
+
+        <div class="header-controls">
+          <label class="voice-picker" for="voice-select">
+            <span class="sr-only">Voz do assistente</span>
+            <select id="voice-select" aria-label="Selecionar voz">
+              <option value="pf_dora">Dora (PT-BR Feminina)</option>
+              <option value="pm_alex">Alex (PT-BR Masculina)</option>
+            </select>
+          </label>
+
+          <button
+            id="tts-toggle"
+            type="button"
+            class="btn-icon-text active"
+            aria-pressed="true"
+            title="Ativar ou silenciar resposta em voz"
+          >
+            <span class="btn-icon" aria-hidden="true">🔊</span>
+            <span class="btn-label">Voz ativa</span>
+          </button>
+
+          <button
+            id="matrix-toggle"
+            type="button"
+            class="btn-icon-text"
+            aria-expanded="false"
+            aria-controls="matrix-panel"
+            title="Abrir ou fechar Matriz de Validação"
+            hidden
+          >
+            <span class="btn-icon" aria-hidden="true">📊</span>
+            <span class="btn-label">Matriz</span>
+          </button>
+
+          <button
+            id="diag-toggle"
+            type="button"
+            class="btn-icon-text"
+            aria-expanded="false"
+            aria-controls="diag-panel"
+            title="Abrir ou fechar painel de Diagnóstico Interno"
+          >
+            <span class="btn-icon" aria-hidden="true">🧠</span>
+            <span class="btn-label">Diagnóstico</span>
+          </button>
+
+          <button
+            id="reset-btn"
+            type="button"
+            class="btn-secondary"
+            title="Iniciar uma nova conversa"
+          >
+            Nova conversa
+          </button>
+        </div>
+      </header>
+
+      <main id="chat-messages" class="chat-messages" aria-live="polite" aria-label="Mensagens da conversa">
+        <!-- Mensagens inseridas dinamicamente via app.js -->
+      </main>
+
+      <div class="status-row">
+        <div id="status-bar" class="status-bar" role="status" aria-live="polite"></div>
+        <button id="stop-audio-btn" type="button" class="btn-stop-audio" hidden>
+          <span aria-hidden="true">⏹</span> Parar voz
+        </button>
+      </div>
+
+      <footer class="input-dock">
+        <form id="chat-form" class="chat-form" autocomplete="off">
+          <div class="voice-actions">
+            <button
+              id="mic-btn"
+              type="button"
+              class="btn-mic"
+              aria-label="Gravar áudio pelo microfone"
+              title="Clique para gravar áudio"
+            >
+              <span class="mic-ring" aria-hidden="true"></span>
+              <svg class="mic-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="2"/>
+                <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+              <span id="recording-timer" class="recording-timer" hidden>00:00</span>
+            </button>
+
+            <button
+              id="upload-audio-btn"
+              type="button"
+              class="btn-upload"
+              aria-label="Anexar arquivo de áudio"
+              title="Anexar áudio"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M21.44 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.48a1.5 1.5 0 0 1-2.12-2.12l7.78-7.78" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span class="upload-label">Anexar áudio</span>
+            </button>
+            <input id="audio-file-input" type="file" accept="audio/*" hidden>
+          </div>
+
+          <div class="text-compose">
+            <input
+              id="text-input"
+              type="text"
+              placeholder="Digite sua resposta ou use o microfone..."
+              aria-label="Digite sua mensagem"
+              maxlength="2000"
+            >
+            <button id="send-btn" type="submit" class="btn-send" aria-label="Enviar mensagem">
+              <span>Enviar</span>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+          </div>
+        </form>
+      </footer>
+    </div>
+
+    <aside id="diag-panel" class="diag-panel" aria-hidden="true" aria-label="Diagnóstico Interno">
+      <div class="diag-header">
+        <div class="diag-title-group">
+          <span class="diag-icon" aria-hidden="true">🧭</span>
+          <h2>Diagnóstico Interno</h2>
+        </div>
+        <button id="diag-close-btn" type="button" class="diag-close-btn" aria-label="Fechar painel de diagnóstico" title="Fechar">
+          ✕
+        </button>
+      </div>
+
+      <div class="diag-body">
+        <div class="stage-stepper" id="stage-steps" aria-label="Progresso dos estágios">
+          <span class="step-dot active" data-stage="0" title="0_chegada — 1 Chegada">1</span>
+          <span class="step-dot" data-stage="1" title="1_entender — 2 Entender">2</span>
+          <span class="step-dot" data-stage="2" title="2_lapidar — 3 Lapidar">3</span>
+          <span class="step-dot" data-stage="3" title="3_mvp — 4 MVP">4</span>
+          <span class="step-dot" data-stage="4" title="4_cartao_final — Cartão">✓</span>
+        </div>
+
+        <div class="diag-focus-card">
+          <span class="diag-label">Foco atual do bot</span>
+          <p id="meta-foco" class="diag-value empty">Descobrir nome, setor e a ideia do colaborador.</p>
+        </div>
+
+        <dl class="diag-list">
+          <div class="diag-item">
+            <dt>Estágio</dt>
+            <dd id="meta-estagio" class="diag-mono">0_chegada</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Colaborador</dt>
+            <dd id="meta-nome" class="empty">Não informado</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Setor</dt>
+            <dd id="meta-setor" class="empty">Não informado</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Ideia / Dor mapeada</dt>
+            <dd id="meta-dor" class="empty">Em investigação</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Quem sofre</dt>
+            <dd id="meta-quem-sofre" class="empty">Ainda não identificado</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Ideia lapidada</dt>
+            <dd id="meta-lapidada" class="empty">Ainda não formulada</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Solução identificada (MVP)</dt>
+            <dd id="meta-solucao" class="empty">Ainda não definida</dd>
+          </div>
+          <div class="diag-item">
+            <dt>Pontos cegos auditados</dt>
+            <dd id="meta-pontos-cegos" class="empty">Nenhum ajuste registrado</dd>
+          </div>
+        </dl>
+
+        <div class="diag-flags">
+          <div class="diag-flag">
+            <span class="flag-label">Ideia confirmada</span>
+            <span id="meta-confirmada" class="flag-pill no">Não</span>
+          </div>
+          <div class="diag-flag">
+            <span class="flag-label">MVP definido</span>
+            <span id="meta-mvp" class="flag-pill no">Não</span>
+          </div>
+          <div class="diag-flag">
+            <span class="flag-label">Matriz entregue</span>
+            <span id="meta-matriz" class="flag-pill no">Não</span>
+          </div>
+          <div class="diag-flag">
+            <span class="flag-label">Turnos no estágio</span>
+            <span id="meta-turnos" class="flag-pill neutral">0</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

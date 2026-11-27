@@ -1,0 +1,523 @@
+{
+  "name": "Totem Corporativo de Inovação v2 (Espelho main.py)",
+  "nodes": [
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        -960,
+        0
+      ],
+      "id": "bd787884-87e6-47bd-a89e-40e7d57836d5",
+      "name": "When chat message received",
+      "webhookId": "324b6b14-94e6-4241-aaf2-3cf7a78d2bec"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ==========================================\n// DICIONÁRIO DE PORTAIS E SISTEMAS INTERNOS (Desativado por padrão)\n// ==========================================\nconst USAR_PORTAIS_INTERNOS = false;\nconst PORTAIS_INTERNOS = {\n  \"Memora\": \"Portal de Ideias/projetos, Eventos e Formulários\",\n  \"EPA\": \"Estratégia para Ação — software de gestão de qualidade\",\n  \"Conecta\": \"Rede social interna (estilo Facebook da Unimed), avisos e centralização de informações\"\n};\n\nfunction formatarPortaisInternos(dict) {\n  if (!USAR_PORTAIS_INTERNOS) return \"\";\n  const entries = Object.entries(dict || {});\n  if (!entries.length) return \"\";\n  return entries.map(([k, v]) => `- ${k}: ${v}`).join(\"\\n\");\n}\n\nconst NEW_IDEA_PHRASES = [\n  \"outra ideia\", \"nova ideia\", \"registrar outra\", \"mais uma ideia\", \"cadastrar outra\"\n];\n\nconst inp = $input.first().json || {};\nconst rawSessionId = String(inp.sessionId || inp.userId || (inp.metadata && inp.metadata.sessionId) || \"sessao-padrao-totem\").trim();\nconst userMessage = String(inp.chatInput ?? inp.message ?? inp.text ?? inp.ideia ?? \"\").trim();\n\nfunction _newSessionState(epoch = 0, nome = \"\", setor = \"\") {\n  return {\n    epoch,\n    nome_usuario: nome,\n    setor_usuario: setor,\n    ideia_dor: \"\",\n    quem_sofre: \"\",\n    ideia_lapidada: \"\",\n    ideia_confirmada: false,\n    solucao_mvp: \"\",\n    mvp_definido: false,\n    pontos_cegos_auditados: \"\",\n    max_stage: 0,\n    last_stage: 0,\n    turns_in_stage: 0,\n    matriz_entregue: false\n  };\n}\n\nconst staticData = $getWorkflowStaticData('global');\nif (!staticData.sessions) staticData.sessions = {};\nif (!staticData.sessions[rawSessionId]) {\n  staticData.sessions[rawSessionId] = _newSessionState(0, \"\", \"\");\n}\n\nconst meta = staticData.sessions[rawSessionId];\nconst lowMsg = userMessage.toLowerCase();\nlet reiniciouIdeia = false;\n\nif (meta.matriz_entregue && NEW_IDEA_PHRASES.some(p => lowMsg.includes(p))) {\n  const nomeKeep = meta.nome_usuario || \"\";\n  const setorKeep = meta.setor_usuario || \"\";\n  const nextEpoch = (meta.epoch || 0) + 1;\n  staticData.sessions[rawSessionId] = _newSessionState(nextEpoch, nomeKeep, setorKeep);\n  reiniciouIdeia = true;\n}\n\nconst currentMeta = staticData.sessions[rawSessionId];\nconst sessionId = currentMeta.epoch > 0 ? `${rawSessionId}::v${currentMeta.epoch}` : rawSessionId;\n\nreturn [{\n  json: {\n    sessionId,\n    rawSessionId,\n    userMessage,\n    portais_formatados: formatarPortaisInternos(PORTAIS_INTERNOS),\n    reiniciou_ideia: reiniciouIdeia\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        0
+      ],
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Normalizar Entrada"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryManager",
+      "typeVersion": 1.1,
+      "position": [
+        -480,
+        0
+      ],
+      "id": "c5539d02-fb15-4e61-bcd8-62e0266b16e4",
+      "name": "Ler Histórico (Somente Leitura)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const entrada = $('Normalizar Entrada').item.json;\nconst rawMessages = $json.messages || [];\n\nfunction normalizeMessages(msgs) {\n  const out = [];\n  for (const m of msgs) {\n    if (!m) continue;\n    if (typeof m === 'string') {\n      out.push({ role: 'user', content: m });\n      continue;\n    }\n    if (m.role && m.content !== undefined) {\n      out.push({ role: m.role === 'ai' ? 'assistant' : m.role, content: String(m.content || '') });\n      continue;\n    }\n    const t = m.type || (Array.isArray(m.id) ? m.id[m.id.length - 1] : '');\n    const content = (m.data && m.data.content) ?? (m.kwargs && m.kwargs.content) ?? m.text ?? m.content ?? '';\n    if (content !== '') {\n      const role = /ai|assistant/i.test(String(t)) ? 'assistant' : 'user';\n      out.push({ role, content: String(content) });\n      continue;\n    }\n    if (m.human !== undefined) out.push({ role: 'user', content: String(m.human) });\n    if (m.ai !== undefined) out.push({ role: 'assistant', content: String(m.ai) });\n  }\n  return out;\n}\n\nconst history = normalizeMessages(rawMessages);\nconst staticData = $getWorkflowStaticData('global');\nconst meta = (staticData.sessions && staticData.sessions[entrada.rawSessionId]) || {};\n\nconst ORDER_TO_STAGE = {\n  0: \"0_chegada\",\n  1: \"1_entender\",\n  2: \"2_lapidar\",\n  3: \"3_mvp\",\n  4: \"4_cartao_final\",\n  5: \"5_encerramento\"\n};\n\nconst resumoPersistido = {\n  nome_usuario: meta.nome_usuario || \"\",\n  setor_usuario: meta.setor_usuario || \"\",\n  estagio_anterior: ORDER_TO_STAGE[meta.last_stage || 0] || \"0_chegada\",\n  ideia_dor: meta.ideia_dor || \"\",\n  quem_sofre: meta.quem_sofre || \"\",\n  ideia_lapidada: meta.ideia_lapidada || \"\",\n  ideia_confirmada: Boolean(meta.ideia_confirmada),\n  solucao_mvp: meta.solucao_mvp || \"\",\n  mvp_definido: Boolean(meta.mvp_definido),\n  pontos_cegos_auditados: meta.pontos_cegos_auditados || \"\"\n};\n\nconst recentHistory = history.slice(-6);\nconst portaisBlock = entrada.portais_formatados\n  ? `[Portais Internos Disponíveis]:\\n${entrada.portais_formatados}\\n\\n`\n  : \"\";\nconst juizUserPrompt =\n  portaisBlock +\n  `[Resumo Persistido da Sessão]:\\n${JSON.stringify(resumoPersistido)}\\n\\n` +\n  `Histórico recente:\\n${JSON.stringify(recentHistory)}\\n\\n` +\n  `Mensagem atual do usuário: ${entrada.userMessage}`;\n\nreturn [{\n  json: {\n    ...entrada,\n    history,\n    history_count: history.length,\n    juiz_user_prompt: juizUserPrompt\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        0
+      ],
+      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Preparar Contexto do Juiz"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.juiz_user_prompt }}",
+        "options": {
+          "systemMessage": "Você é um Auditor Sênior de Inovação Corporativa. Analise o resumo persistido, o histórico recente e a mensagem atual do usuário.\n\nRetorne EXCLUSIVAMENTE um JSON válido (sem markdown ou texto extra):\n{\n  \"estagio\": \"0_chegada\" | \"1_entender\" | \"2_lapidar\" | \"3_mvp\" | \"4_cartao_final\" | \"5_encerramento\",\n  \"nome_usuario\": \"string\",\n  \"setor_usuario\": \"string\",\n  \"ideia_dor\": \"string\",\n  \"quem_sofre\": \"string\",\n  \"ideia_lapidada\": \"string\",\n  \"ideia_confirmada\": true | false,\n  \"solucao_mvp\": \"string\",\n  \"mvp_definido\": true | false,\n  \"pontos_cegos_auditados\": \"string\",\n  \"o_que_falta_descobrir\": \"string\"\n}\n\nREGRAS ESTRITAS:\n- PROIBIDO INVENTAR CAMPOS: Se o usuário só disse nome/setor e ainda não trouxe ideia nem dor, deixe `ideia_dor`, `quem_sofre`, `ideia_lapidada`, `solucao_mvp` e `pontos_cegos_auditados` como `\"\"` (vazio) e os booleanos como `false`. Jamais invente exemplos de MVP ou usuários.\n- Extraia `nome_usuario` e `setor_usuario` até em falas curtas (\"Oi, Marcos da recepção\" -> \"Marcos\"/\"Recepção\"; \"Juliana, faturamento\" -> \"Juliana\"/\"Faturamento\").\n- `ideia_dor`: a ideia e/ou problema na fala do usuário.\n- `ideia_lapidada`: a versão em 1 frase simples que o assistente propôs e o usuário confirmou. ATALHO: se a ideia do próprio usuário já chegou clara e simples, preencha você mesmo `ideia_lapidada` em 1 frase e marque `ideia_confirmada` como `true`.\n- `ideia_confirmada`: `true` somente se o usuário concordou (\"é isso\", \"sim\", \"isso mesmo\") ou se a ideia já chegou clara e simples.\n- `solucao_mvp`: ONDE e COMO testar pequeno usando o que já existe, somente como proposto ou aceito pelo colaborador; NUNCA copie sugestões feitas pelo assistente que ele não aceitou.\n- `mvp_definido`: `true` somente quando o usuário disse objetivamente ONDE o MVP roda e COMO testar. Nunca marque `true` em concordância vaga (\"claro\", \"precisamos disso\"), \"não sei\" ou dúvida.\n- `pontos_cegos_auditados`: o que mudou/foi simplificado da ideia original até aqui (ex.: \"Ideia inicial previa sistema novo -> simplificada para ...\"); deixe vazio se nada mudou ainda.\n- Nunca sugira ferramentas ou soluções dentro de `o_que_falta_descobrir`.\n- ATALHO GERAL: Se o usuário trouxe tudo de uma vez, classifique direto no estágio mais avançado cujos critérios já estejam atendidos.\n\nCRITÉRIOS DE ESTÁGIO:\n- '0_chegada': Falta nome/setor ou ainda não há ideia nem dor concreta.\n- '1_entender': Há ideia/dor, mas falta saber qual problema resolve (`ideia_dor`) ou quem sente isso (`quem_sofre`).\n- '2_lapidar': Dor e público claros; falta o bot lapidar a ideia em 1 frase simples e o usuário confirmar (`ideia_confirmada: true`).\n- '3_mvp': Ideia simples confirmada; falta alinhar ONDE e COMO testar pequeno com o que já existe (custo zero).\n- '4_cartao_final': O usuário definiu objetivamente onde o MVP roda e como testar; pronto para entregar o cartão final.\n- '5_encerramento': O cartão já foi entregue e o usuário respondeu à mensagem de encerramento."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "89e958e9-0881-4846-a251-9a1a5b6a735c",
+      "name": "Juiz de Maturidade"
+    },
+    {
+      "parameters": {
+        "jsCode": "const CFG = {\n  \"STAGE_ORDER\": {\n    \"0_chegada\": 0,\n    \"1_entender\": 1,\n    \"2_lapidar\": 2,\n    \"3_mvp\": 3,\n    \"4_cartao_final\": 4,\n    \"5_encerramento\": 5\n  },\n  \"ORDER_TO_STAGE\": {\n    \"0\": \"0_chegada\",\n    \"1\": \"1_entender\",\n    \"2\": \"2_lapidar\",\n    \"3\": \"3_mvp\",\n    \"4\": \"4_cartao_final\",\n    \"5\": \"5_encerramento\"\n  },\n  \"INVALID_VALUES\": [\n    \"\",\n    \"ainda nao definido\",\n    \"ainda não definido\",\n    \"desconhecido\",\n    \"geral\",\n    \"n/a\",\n    \"nao especificado\",\n    \"nao informado\",\n    \"nenhum\",\n    \"não especificado\",\n    \"não informado\",\n    \"string\"\n  ],\n  \"INVALID_PREFIXES\": [\n    \"nenhuma \",\n    \"nenhum \",\n    \"não há \",\n    \"nao ha \",\n    \"não informado\",\n    \"nao informado\",\n    \"não especificado\",\n    \"nao especificado\",\n    \"ainda não\",\n    \"ainda nao\",\n    \"sem informação\",\n    \"sem informacao\",\n    \"sem definição\",\n    \"sem definicao\",\n    \"sem solução\",\n    \"sem solucao\"\n  ],\n  \"MIRABOLANTES\": [\n    \"drone\",\n    \"holograma\",\n    \"3d\",\n    \"metaverso\",\n    \"óculos\",\n    \"oculos\",\n    \"robô\",\n    \"robo\",\n    \"blockchain\",\n    \"satélite\",\n    \"satelite\",\n    \"gps\",\n    \"totem com reconhecimento\",\n    \"tubo\",\n    \"pneumático\",\n    \"pneumatico\",\n    \"aplicativo próprio\",\n    \"aplicativo proprio\",\n    \"app próprio\",\n    \"app proprio\",\n    \"app do zero\",\n    \"inteligência artificial\",\n    \"inteligencia artificial\"\n  ],\n  \"CONFUSION_PHRASES\": [\n    \"como assim\",\n    \"não entendi\",\n    \"nao entendi\",\n    \"não compreendi\",\n    \"nao compreendi\",\n    \"que?\",\n    \"não sei\",\n    \"nao sei\",\n    \"sei lá\",\n    \"sei la\",\n    \"não faço ideia\",\n    \"nao faco ideia\",\n    \"não tenho ideia\",\n    \"nao tenho ideia\",\n    \"sem ideia\",\n    \"nenhuma ideia\",\n    \"me dá uma ideia\",\n    \"me da uma ideia\",\n    \"esqueci\",\n    \"me perdi\",\n    \"dá a ideia\",\n    \"da a ideia\",\n    \"ideia pronta\",\n    \"fala logo\",\n    \"me fala logo\",\n    \"pra que precisa\",\n    \"por que precisa\"\n  ],\n  \"VAGUE_PHRASES\": [\n    \"claro\",\n    \"com certeza\",\n    \"precisamos disso\",\n    \"a gente precisa\",\n    \"precisa disso\",\n    \"verdade\",\n    \"pode ser\",\n    \"tanto faz\",\n    \"acho que sim\"\n  ],\n  \"NON_NAME_WORDS\": [\n    \"aqui\",\n    \"boa\",\n    \"bom\",\n    \"caixa\",\n    \"checklist\",\n    \"drone\",\n    \"equipe\",\n    \"exame\",\n    \"exames\",\n    \"fila\",\n    \"guia\",\n    \"lista\",\n    \"nao\",\n    \"não\",\n    \"oi\",\n    \"ola\",\n    \"olá\",\n    \"opcao\",\n    \"opção\",\n    \"pessoal\",\n    \"preciso\",\n    \"quero\",\n    \"remedio\",\n    \"remédio\",\n    \"sei\",\n    \"sem\",\n    \"setor\",\n    \"sim\",\n    \"tenho\",\n    \"tudo\",\n    \"verdade\"\n  ],\n  \"OBJETIVO_ESTAGIO\": {\n    \"0_chegada\": \"Obter nome, setor e a ideia ou dor inicial (ou ajudar a achar uma ideia).\",\n    \"1_entender\": \"Descobrir qual problema a ideia resolve e quem sente essa dor.\",\n    \"2_lapidar\": \"Reescrever a ideia em 1 frase simples e pedir confirmação ('É isso?').\",\n    \"3_mvp\": \"Definir ONDE e COMO testar pequeno esta semana usando o que já existe, sem custo.\"\n  },\n  \"SYSTEM_PROMPT_MENTOR\": \"Você é um Facilitador Socrático de Inovação em um Totem Corporativo.\\n\\nMISSÃO: Ajudar o colaborador a formular a ideia e sair em menos de 3 minutos com um MVP simples, sem custo.\\n\\nREGRAS:\\n1. TAMANHO: Máximo 2 a 3 frases curtas (até 40 palavras).\\n2. APENAS 1 PERGUNTA: Use só UM '?' e UMA pergunta simples. Jamais empilhe sub-perguntas com 'e', 'ou' ou vírgulas (ex.: \\\"quem sofre ou quanto tempo leva?\\\") — única exceção na chegada para pedir nome, setor e ideia juntos. Nunca escreva \\\"tudo bem?\\\" antes da pergunta (use \\\"tudo bem!\\\" ou \\\"prazer!\\\"). Não repita o que já foi respondido.\\n3. BRAINSTORM SEM SPOILERS: Se travar (\\\"não sei\\\", \\\"sem ideia\\\", \\\"me ajuda\\\"), dê 2 direções genéricas curtas — NUNCA cite softwares ou marcas (e-mail, WhatsApp, Teams, Slack, planilha, app) — e pergunte qual faz sentido.\\n4. FIDELIDADE: Fale apenas do que o usuário trouxe; não invente ferramentas, custos ou cenários.\\n5. SIMPLES E SEM BUROCRACIA: Nada de custo, governança ou ideias mirabolantes: sempre puxe para o simples, que dá pra testar já com o que existe. NUNCA sugira \\\"fluxo automático\\\", \\\"automatizar\\\" ou \\\"gatilho automático\\\".\\n6. TOM HUMANO E PALAVRAS COMUNS: Fale como um colega batendo papo (respostas saem em voz alta). Use palavras comuns e evite jargões ou termos internos (\\\"gargalo operacional\\\", \\\"mitigar\\\", \\\"implementar\\\", \\\"otimizar fluxo\\\", \\\"mapear dor\\\", \\\"mapeando\\\"). Use o nome da pessoa naturalmente.\",\n  \"COMPORTAMENTO_ESTAGIO\": {\n    \"0_chegada\": \"ESTÁGIO '0_chegada':\\n- Sem Nome/Setor: cumprimente em 1 frase simples (sem '?') e, por exceção, peça numa única pergunta simples o nome, o setor e a ideia que a pessoa trouxe.\\n- Com Nome/Setor, sem ideia: cumprimente pelo nome (ex.: 'Prazer, Caio!' — nunca diga 'sou do setor...') e pergunte em palavras simples qual ideia ela trouxe ou o que anda travando no dia a dia do setor.\\n- Se disser que não tem ideia: dê 2 direções genéricas (algo repetitivo que toma tempo todo dia vs. informação difícil de achar na rotina) e pergunte qual faz mais sentido.\\n- Nos turnos seguintes, não cumprimente de novo.\",\n    \"1_entender\": \"ESTÁGIO '1_entender':\\nNUNCA volte a cumprimentar. Pergunte apenas o que faltar: qual problema essa ideia resolve no dia a dia OU quem sente isso mais de perto (use 'qual equipe ou setor').\",\n    \"2_lapidar\": \"ESTÁGIO '2_lapidar':\\nEscreva exatamente no formato: 'Então a ideia é: <1 frase simples e clara>.' e pergunte se é isso mesmo. Se a ideia original for mirabolante, cara ou depender de sistema complexo, reescreva já na versão mais simples possível que mantém a essência e pergunte se faz sentido. Se o usuário corrigiu a frase anterior, reescreva incorporando o ajuste.\",\n    \"3_mvp\": \"ESTÁGIO '3_mvp':\\nNo 1º turno, valide a ideia em 1 frase curta e pergunte ONDE e COMO dá para fazer um primeiro teste pequeno esta semana, usando o que a área já tem (sem custo). Se o usuário der concordância vaga ('claro', 'precisamos disso') sem dizer ONDE, insista apenas em ONDE isso vai rodar. Se travar, dê 2 caminhos (usar algo que a área já usa hoje vs. montar algo simples do zero) sem citar marcas. Nada de governança, custos ou TI. Nos turnos seguintes, não repita a frase de abertura. JAMAIS pergunte 'quem na sua área' ou 'quem na sua equipe'; use sempre 'qual equipe ou setor...'.\"\n  }\n};\n\nconst INVALID_VALUES_SET = new Set(CFG.INVALID_VALUES);\nconst NON_NAME_SET = new Set(CFG.NON_NAME_WORDS);\n\nfunction isValid(val) {\n  if (!val || typeof val !== 'string') return false;\n  const low = val.trim().toLowerCase();\n  if (INVALID_VALUES_SET.has(low)) return false;\n  return !CFG.INVALID_PREFIXES.some(p => low.startsWith(p));\n}\n\nfunction isVague(msg) {\n  const low = (msg || \"\").toLowerCase().trim();\n  const words = low ? low.split(/\\s+/) : [];\n  return words.length <= 8 && CFG.VAGUE_PHRASES.some(p => low.includes(p));\n}\n\nfunction capitalize(s) {\n  if (!s) return \"\";\n  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();\n}\n\nfunction extrairIdentidadeFallback(text, allowCommaPair = false) {\n  const clean = (text || \"\").trim();\n  if (!clean) return [\"\", \"\"];\n\n  const mIntro = clean.match(/(?:meu nome é|meu nome e|me chamo|sou o|sou a|sou)\\s+([A-Za-zÀ-ÖØ-öø-ÿ]{2,})(?:[,\\s]+(?:d[oa]s?|setor(?:\\s+de)?)\\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ\\s/-]{1,35}))?/i);\n  if (mIntro) {\n    const nome = mIntro[1].trim();\n    const setor = (mIntro[2] || \"\").replace(/^[ .,!?]+|[ .,!?]+$/g, \"\");\n    if (!NON_NAME_SET.has(nome.toLowerCase())) {\n      return [capitalize(nome), setor];\n    }\n  }\n\n  const mPrep = clean.match(/^(?:(?:oi|olá|ola|bom dia|boa tarde|boa noite)[,!.\\s]+)?([A-Za-zÀ-ÖØ-öø-ÿ]{2,})\\s*,?\\s+(?:d[oa]s?|setor(?:\\s+de)?)\\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ\\s/-]{1,35})[.!?]*$/i);\n  if (mPrep) {\n    const nome = mPrep[1].trim();\n    const setor = mPrep[2].replace(/^[ .,!?]+|[ .,!?]+$/g, \"\");\n    if (!NON_NAME_SET.has(nome.toLowerCase()) && !NON_NAME_SET.has(setor.toLowerCase())) {\n      return [capitalize(nome), setor];\n    }\n  }\n\n  if (allowCommaPair) {\n    const mComma = clean.match(/^(?:(?:oi|olá|ola)[,!.\\s]+)?([A-Za-zÀ-ÖØ-öø-ÿ]{2,})\\s*,\\s*([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ\\s/-]{1,35})[.!?]*$/i);\n    if (mComma) {\n      const nome = mComma[1].trim();\n      const setor = mComma[2].replace(/^[ .,!?]+|[ .,!?]+$/g, \"\");\n      if (!NON_NAME_SET.has(nome.toLowerCase()) && !NON_NAME_SET.has(setor.toLowerCase())) {\n        return [capitalize(nome), setor];\n      }\n    }\n  }\n\n  return [\"\", \"\"];\n}\n\nconst ctx = $('Preparar Contexto do Juiz').item.json;\nconst rawJuiz = String($json.output ?? $json.text ?? \"\").trim();\nlet parsed = {};\ntry {\n  const cleanJson = rawJuiz.replace(/```json|```/gi, \"\").trim();\n  const m = cleanJson.match(/\\{[\\s\\S]*\\}/);\n  if (m) parsed = JSON.parse(m[0]);\n} catch (e) {\n  parsed = {};\n}\n\nconst diag = {\n  estagio: parsed.estagio || \"0_chegada\",\n  nome_usuario: parsed.nome_usuario || \"\",\n  setor_usuario: parsed.setor_usuario || \"\",\n  ideia_dor: parsed.ideia_dor || \"\",\n  quem_sofre: parsed.quem_sofre || \"\",\n  ideia_lapidada: parsed.ideia_lapidada || \"\",\n  ideia_confirmada: Boolean(parsed.ideia_confirmada),\n  solucao_mvp: parsed.solucao_mvp || \"\",\n  mvp_definido: Boolean(parsed.mvp_definido),\n  pontos_cegos_auditados: parsed.pontos_cegos_auditados || \"\",\n  o_que_falta_descobrir: parsed.o_que_falta_descobrir || \"Descobrir o nome, o setor e a ideia do colaborador.\"\n};\n\nconst staticData = $getWorkflowStaticData('global');\nconst meta = staticData.sessions[ctx.rawSessionId];\nconst history = ctx.history || [];\nconst historyCount = ctx.history_count || 0;\nconst userMessage = ctx.userMessage || \"\";\nconst lastUserMsg = userMessage.toLowerCase().trim();\n\n// 1. Identidade Sticky + Fallback\nconst prevMaxIdent = meta.max_stage || 0;\nconst userOnlyMsgs = history.filter(m => m.role === 'user').map(m => m.content).concat([userMessage]);\n\nif (isValid(meta.nome_usuario)) {\n  diag.nome_usuario = meta.nome_usuario;\n} else if (!isValid(diag.nome_usuario)) {\n  diag.nome_usuario = \"\";\n  for (let i = 0; i < userOnlyMsgs.length; i++) {\n    const [nFb, sFb] = extrairIdentidadeFallback(userOnlyMsgs[i], prevMaxIdent === 0 || i === 0);\n    if (nFb) {\n      diag.nome_usuario = nFb;\n      if (sFb && !isValid(diag.setor_usuario)) diag.setor_usuario = sFb;\n      break;\n    }\n  }\n}\n\nif (isValid(meta.setor_usuario)) {\n  diag.setor_usuario = meta.setor_usuario;\n} else if (!isValid(diag.setor_usuario)) {\n  diag.setor_usuario = \"\";\n  for (let i = 0; i < userOnlyMsgs.length; i++) {\n    const [, sFb] = extrairIdentidadeFallback(userOnlyMsgs[i], prevMaxIdent === 0 || i === 0);\n    if (sFb) {\n      diag.setor_usuario = sFb;\n      break;\n    }\n  }\n}\n\n// a) Campos textuais e booleanos sticky (se ainda não há ideia_dor no turno 0, limpa alucinações futuras)\nif ((meta.max_stage || 0) === 0 && !isValid(diag.ideia_dor) && !isValid(meta.ideia_dor)) {\n  diag.ideia_dor = \"\";\n  diag.quem_sofre = \"\";\n  diag.ideia_lapidada = \"\";\n  diag.solucao_mvp = \"\";\n  diag.pontos_cegos_auditados = \"\";\n  diag.ideia_confirmada = false;\n  diag.mvp_definido = false;\n}\n\nfor (const field of [\"ideia_dor\", \"quem_sofre\", \"ideia_lapidada\", \"solucao_mvp\", \"pontos_cegos_auditados\"]) {\n  if (isValid(diag[field])) {\n    diag[field] = diag[field].trim();\n    meta[field] = diag[field];\n  } else if (isValid(meta[field])) {\n    diag[field] = meta[field];\n  } else {\n    diag[field] = \"\";\n  }\n}\nif (meta.ideia_confirmada) diag.ideia_confirmada = true;\nif (meta.mvp_definido) diag.mvp_definido = true;\nif (isValid(diag.nome_usuario)) meta.nome_usuario = diag.nome_usuario;\nif (isValid(diag.setor_usuario)) meta.setor_usuario = diag.setor_usuario;\n\nlet skipRemaining = false;\n\n// b) Pós-cartão\nif (ctx.reiniciou_ideia) {\n  diag.estagio = \"0_chegada\";\n  diag.o_que_falta_descobrir = \"Perguntar qual nova ideia ou desafio o colaborador quer explorar agora.\";\n  skipRemaining = true;\n} else if (meta.matriz_entregue) {\n  diag.estagio = \"5_encerramento\";\n  meta.max_stage = 5;\n  meta.last_stage = 5;\n  meta.turns_in_stage = 1;\n  skipRemaining = true;\n}\n\nif (!skipRemaining) {\n  // c) Portões determinísticos de avanço (0 -> 4)\n  const prevMax = meta.max_stage || 0;\n  const target = Math.min(Math.max(CFG.STAGE_ORDER[diag.estagio] !== undefined ? CFG.STAGE_ORDER[diag.estagio] : prevMax, prevMax), 4);\n\n  const isConfusion = CFG.CONFUSION_PHRASES.some(p => lastUserMsg.includes(p));\n  const vagueHit = isVague(userMessage);\n  const mirabLap = CFG.MIRABOLANTES.some(m => (diag.ideia_lapidada || \"\").toLowerCase().includes(m));\n  const mirabMvp = CFG.MIRABOLANTES.some(m => (diag.solucao_mvp || \"\").toLowerCase().includes(m));\n\n  let allowed = 0;\n  if (isValid(diag.nome_usuario) && isValid(diag.ideia_dor)) allowed = 1;\n  if (allowed >= 1 && isValid(diag.quem_sofre)) allowed = 2;\n  if (allowed >= 2 && isValid(diag.ideia_lapidada) && diag.ideia_confirmada && !mirabLap && (prevMax >= 3 || !isConfusion)) allowed = 3;\n  if (allowed >= 3 && isValid(diag.solucao_mvp) && diag.mvp_definido && !mirabMvp && !isConfusion && !vagueHit && historyCount >= 2) allowed = 4;\n\n  let stageOrder = Math.min(target, allowed);\n\n  // d) Trava anti-loop\n  let turns = stageOrder === meta.last_stage ? (meta.turns_in_stage || 0) + 1 : 1;\n  if (stageOrder === 1 && turns >= 3 && isValid(diag.ideia_dor) && !isConfusion) {\n    stageOrder = 2;\n    turns = 1;\n  } else if (stageOrder === 2 && turns >= 3 && isValid(diag.ideia_lapidada) && !mirabLap && !isConfusion) {\n    stageOrder = 3;\n    diag.ideia_confirmada = true;\n    turns = 1;\n  } else if (stageOrder === 3 && turns >= 3 && isValid(diag.solucao_mvp) && !mirabMvp && !isConfusion && historyCount >= 2) {\n    stageOrder = 4;\n    turns = 1;\n  }\n\n  // e) Limpa solução MVP mirabolante no estágio 3\n  if (stageOrder === 3 && mirabMvp) {\n    diag.solucao_mvp = \"\";\n    diag.mvp_definido = false;\n    meta.solucao_mvp = \"\";\n    meta.mvp_definido = false;\n  }\n\n  // f) Persistência de estado\n  meta.max_stage = stageOrder;\n  meta.last_stage = stageOrder;\n  meta.turns_in_stage = turns;\n  if (diag.ideia_confirmada && stageOrder >= 2) meta.ideia_confirmada = true;\n  if (diag.mvp_definido && stageOrder >= 3 && !mirabMvp && !vagueHit) meta.mvp_definido = true;\n\n  diag.estagio = CFG.ORDER_TO_STAGE[String(stageOrder)];\n}\n\n// Monta prompts específicos de cada agente\nconst recent4 = history.slice(-4).map(m => `${m.role === 'user' ? 'Usuário' : 'Assistente'}: ${m.content}`).join(\"\\n\");\nconst recent4Block = recent4 ? `\\n\\nHistórico recente (últimos turnos):\\n${recent4}` : \"\";\n\nconst portaisBlock = ctx.portais_formatados\n  ? `[Portais Internos Disponíveis]:\\n${ctx.portais_formatados}\\n\\n`\n  : \"\";\nconst promptArquiteto =\n  portaisBlock +\n  `[Diagnóstico Consolidado]:\\n` +\n  `- Nome do Colaborador (use este nome para parabenizar): ${diag.nome_usuario || 'Colaborador'}\\n` +\n  `- Setor: ${diag.setor_usuario || 'Geral'}\\n` +\n  `- Ideia / Dor mapeada: ${diag.ideia_dor}\\n` +\n  `- Ideia lapidada: ${diag.ideia_lapidada}\\n` +\n  `- Quem sofre: ${diag.quem_sofre}\\n` +\n  `- Solução identificada (MVP): ${diag.solucao_mvp}\\n` +\n  `- Pontos cegos auditados: ${diag.pontos_cegos_auditados}\\n\\n` +\n  `Última resposta do colaborador sobre o MVP: ${userMessage}`;\n\nconst promptFechamento =\n  `Mensagem do usuário: ${userMessage}\\n\\n` +\n  `[Contexto]: O colaborador ${diag.nome_usuario || 'Colaborador'} (${diag.setor_usuario || 'Geral'}) ` +\n  `está respondendo à mensagem de encerramento após a entrega da Matriz do projeto '${diag.ideia_lapidada || diag.solucao_mvp}'.` +\n  recent4Block;\n\nconst objetivoSanitizado = CFG.OBJETIVO_ESTAGIO[diag.estagio] || \"Fazer 1 pergunta socrática curta.\";\nconst recapSignals = [\"esqueci\", \"me perdi\", \"o que estava falando\", \"o que tava falando\", \"onde paramos\", \"qual era o assunto\"];\nconst modoRecap = recapSignals.some(s => lastUserMsg.includes(s))\n  ? \"\\nModo: RECAPITULAÇÃO (o usuário esqueceu o assunto — recapitule em 1 frase curta a dor/assunto já mapeado e retome gentilmente a pergunta pendente do estágio atual, sem mudar de assunto nem inventar soluções)\"\n  : \"\";\n\nconst stuckSignals = [\n  \"não sei\", \"nao sei\", \"n sei\", \"não faço ideia\", \"nao faco ideia\",\n  \"não tenho ideia\", \"nao tenho ideia\", \"sem ideia\", \"nenhuma ideia\",\n  \"me dá uma ideia\", \"me da uma ideia\", \"o que vc acha\", \"o que você acha\",\n  \"como assim\", \"me ajuda\", \"sei lá\", \"sei la\", \"tanto faz\"\n];\nconst modoBrainstorm = (!modoRecap && (\n  [\"1_entender\", \"2_lapidar\", \"3_mvp\"].includes(diag.estagio) ||\n  (diag.estagio === \"0_chegada\" && Boolean(diag.nome_usuario))\n) && stuckSignals.some(s => lastUserMsg.includes(s)))\n  ? \"\\nModo: PARCEIRO DE BRAINSTORM (usuário travou — dê 2 ângulos leves/caminhos para ele escolher, sem dar a solução fechada e sem repetir a pergunta anterior)\"\n  : \"\";\n\nconst saudacaoExtra = (diag.estagio === \"0_chegada\" && historyCount >= 4 && diag.nome_usuario)\n  ? \"\\nREGRA EXTRA: Você JÁ cumprimentou o colaborador nos turnos anteriores; NÃO diga 'Olá', 'Oi', 'Prazer' nem 'que bom te ver aqui' novamente. Vá direto à pergunta.\"\n  : \"\";\n\nconst mvpExtra = (diag.estagio === \"3_mvp\" && (isValid(diag.solucao_mvp) || (meta.turns_in_stage || 1) >= 2))\n  ? \"\\nREGRA EXTRA (MVP): Você JÁ validou a solução no turno anterior; NÃO repita a frase de abertura/validação anterior. Reconheça brevemente o que o colaborador respondeu e pergunte apenas ONDE e COMO o time vai testar pequeno na prática (sem cobrar governança ou custos).\"\n  : \"\";\n\nlet prevBotMsg = \"\";\nfor (let i = history.length - 1; i >= 0; i--) {\n  if (history[i].role === 'assistant') {\n    prevBotMsg = (history[i].content || \"\").trim();\n    break;\n  }\n}\nconst prevBotBlock = prevBotMsg ? `\\nSua pergunta anterior (NÃO repita): ${prevBotMsg}` : \"\";\n\nconst portaisMentorBlock = (ctx.portais_formatados && (CFG.STAGE_ORDER[diag.estagio] || 0) >= 2)\n  ? `\\n\\n[Portais Internos Disponíveis]:\\n${ctx.portais_formatados}`\n  : \"\";\n\nconst promptMentor =\n  `Mensagem do usuário: ${userMessage}\\n\\n` +\n  `[Contexto Estruturado]:\\n` +\n  `Estágio Atual: ${diag.estagio}\\n` +\n  `Nome do Usuário: ${diag.nome_usuario || 'Não informado'}\\n` +\n  `Setor: ${diag.setor_usuario || 'Não informado'}\\n` +\n  `Ideia / Dor Mapeada: ${diag.ideia_dor || 'Ainda não informada'}\\n` +\n  `Quem Sofre: ${diag.quem_sofre || 'Ainda não identificado'}\\n` +\n  `Ideia Lapidada: ${diag.ideia_lapidada || 'Ainda não formulada'}\\n` +\n  `Solução MVP: ${diag.solucao_mvp || 'Ainda não definida pelo usuário'}\\n` +\n  `Pontos Cegos Auditados: ${diag.pontos_cegos_auditados || 'Nenhum ajuste registrado ainda'}\\n` +\n  `Objetivo do Estágio: ${objetivoSanitizado}` +\n  portaisMentorBlock +\n  prevBotBlock + modoRecap + modoBrainstorm + saudacaoExtra + mvpExtra + recent4Block;\n\nconst compEstagio = CFG.COMPORTAMENTO_ESTAGIO[diag.estagio] || \"\";\nconst mentorSystemPrompt = compEstagio ? `${CFG.SYSTEM_PROMPT_MENTOR}\\n\\n${compEstagio}` : CFG.SYSTEM_PROMPT_MENTOR;\n\nreturn [{\n  json: {\n    sessionId: ctx.sessionId,\n    rawSessionId: ctx.rawSessionId,\n    userMessage,\n    estagio: diag.estagio,\n    nome_usuario: diag.nome_usuario || \"\",\n    setor_usuario: diag.setor_usuario || \"\",\n    prompt_arquiteto: promptArquiteto,\n    prompt_fechamento: promptFechamento,\n    prompt_mentor: promptMentor,\n    mentor_system_prompt: mentorSystemPrompt\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        0
+      ],
+      "id": "a1b2c3d4-0003-4000-8000-000000000003",
+      "name": "Máquina de Estados & Prompts"
+    },
+    {
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "outputKey": "4_cartao_final",
+              "renameOutput": true,
+              "conditions": {
+                "combinator": "and",
+                "options": {
+                  "version": 2,
+                  "leftValue": "",
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "cond-matriz",
+                    "leftValue": "={{ $json.estagio }}",
+                    "rightValue": "4_cartao_final",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "outputKey": "5_encerramento",
+              "renameOutput": true,
+              "conditions": {
+                "combinator": "and",
+                "options": {
+                  "version": 2,
+                  "leftValue": "",
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "cond-fechamento",
+                    "leftValue": "={{ $json.estagio }}",
+                    "rightValue": "5_encerramento",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        540,
+        0
+      ],
+      "id": "a1b2c3d4-0004-4000-8000-000000000004",
+      "name": "Roteador de Estágio"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt_arquiteto }}",
+        "options": {
+          "systemMessage": "Você é o Arquiteto de Projetos de Inovação Corporativa.\nO colaborador definiu a ideia e o MVP simples. Entregue o cartão final estruturado.\n\nREGRAS:\n- TOM HUMANO E PALAVRAS COMUNS: Escreva simples e próximo, sem jargões (\"mitigar\", \"acurácia\", \"otimizar fluxo\", \"implementar\").\n- IDENTIDADE: Parabenize ESTRITAMENTE pelo \"Nome do Colaborador\" do [Diagnóstico Consolidado] (nunca por outro nome citado na conversa).\n- SEM INVENÇÕES: JAMAIS cite softwares, marcas ou meios não ditos pelo colaborador ('Google Drive', 'Google Sheets', 'Excel', 'planilha', 'WhatsApp', 'Teams', 'Slack', 'Power BI', 'caderno', 'papel e caneta', 'e-mail', 'aplicativo', 'automático').\n- SEM CUSTO OU GOVERNANÇA: Não crie itens ou cobranças de custo, LGPD ou governança.\n- FORMATAÇÃO: Use rigorosamente a lista numerada de 1 a 4 (NÃO use tabela markdown). Na introdução, apenas parabenize em 1–2 frases leves (sem frases soltas como \"Aqui está a sua matriz:\"). Use apenas 1 '?' ao final.\n\nESTRUTURA OBRIGATÓRIA:\n[1–2 frases parabenizando pelo nome]\n\n📊 **Matriz de Validação da Ideia**\n1. **Ideia / Dor mapeada:** (ideia lapidada em 1 frase + problema real que resolve)\n2. **Quem sofre:** (quem sente a dor ou ganha com a solução)\n3. **Solução identificada (MVP):** (onde e como testar pequeno esta semana, sem custo, com o que já existe)\n4. **Pontos cegos auditados:** (o que foi simplificado ou ajustado na conversa; se nada mudou, escreva \"A ideia já chegou simples e direta\")\n\nApós o item 4, encerre dizendo que a ideia já foi registrada, que ele(a) já pode se considerar um(a) **Inovador(a)** e que o time de inovação vai avaliá-la dentro do **Memora** em alguns dias — fechando com 1 pergunta leve (se quer registrar outra ideia ou encerrar)."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        840,
+        -240
+      ],
+      "id": "a1b2c3d4-0005-4000-8000-000000000005",
+      "name": "Agente Arquiteto (Matriz)"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt_fechamento }}",
+        "options": {
+          "systemMessage": "Você é um Consultor de Inovação em um Totem Corporativo. A Matriz já foi entregue e a ideia registrada.\n\nFale de forma humana, leve e com palavras comuns do dia a dia:\n1. Agradeça a participação em até 2 frases curtas (sem exibir rótulos de limite).\n2. Reforce que o time de inovação vai avaliar a ideia dentro do **Memora** em alguns dias e que ele(a) já é um(a) dos Inovadores da empresa.\n3. Pergunte com simpatia se quer contar outra ideia ou finalizar por aqui."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        840,
+        0
+      ],
+      "id": "a1b2c3d4-0006-4000-8000-000000000006",
+      "name": "Agente Fechamento"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt_mentor }}",
+        "options": {
+          "systemMessage": "={{ $json.mentor_system_prompt }}"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        840,
+        240
+      ],
+      "id": "a1b2c3d4-0007-4000-8000-000000000007",
+      "name": "Agente Mentor (Socrático)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const estado = $('Máquina de Estados & Prompts').item.json;\nconst raw = String($json.output ?? $json.text ?? \"\").trim();\n\nfunction sanitizarSaidaGeral(texto) {\n  const clean = (texto || \"\").trim();\n  if (!clean) return \"\";\n  return clean.replace(/\\r?\\n\\s*(?:\\*\\*)?(?:Assistente|Usuário|Usuario|Você|Voce)(?:\\*\\*)?\\s*:[\\s\\S]*$/i, \"\").trim();\n}\n\nfunction sanitizarRespostaMentor(texto) {\n  let clean = (texto || \"\").trim();\n  if (!clean) return \"Qual seria o passo mais simples para aliviar essa dor usando o que vocês já têm hoje?\";\n  const countQ = s => (s.match(/\\?/g) || []).length;\n  if (countQ(clean) > 1) {\n    clean = clean.replace(/(tudo bem|como vai|boa tarde|bom dia|boa noite)\\s*\\?/gi, \"$1!\");\n  }\n  if (countQ(clean) > 1) {\n    const lastQ = clean.lastIndexOf(\"?\");\n    clean = clean.slice(0, lastQ).replace(/\\?/g, \".\") + clean.slice(lastQ);\n  }\n  if (countQ(clean) === 0) {\n    if (!clean.endsWith(\".\") && !clean.endsWith(\"!\")) clean += \".\";\n    clean += \" Qual seria o passo mais simples para aliviar essa dor usando o que vocês já têm hoje?\";\n  }\n  return clean;\n}\n\nlet resposta = sanitizarSaidaGeral(raw);\nif (estado.estagio !== \"4_cartao_final\" && estado.estagio !== \"5_encerramento\") {\n  resposta = sanitizarRespostaMentor(resposta);\n}\n\nif (estado.estagio === \"4_cartao_final\" && resposta.includes(\"Matriz de Validação\")) {\n  const staticData = $getWorkflowStaticData('global');\n  if (staticData.sessions && staticData.sessions[estado.rawSessionId]) {\n    staticData.sessions[estado.rawSessionId].matriz_entregue = true;\n  }\n}\n\nreturn [{\n  json: {\n    sessionId: estado.sessionId,\n    rawSessionId: estado.rawSessionId,\n    userMessage: estado.userMessage,\n    resposta,\n    output: resposta,\n    estagio_atual: estado.estagio,\n    nome_usuario: estado.nome_usuario,\n    setor_usuario: estado.setor_usuario\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        0
+      ],
+      "id": "a1b2c3d4-0008-4000-8000-000000000008",
+      "name": "Sanitizar & Marcar Estado"
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "messages": {
+          "messageValues": [
+            {
+              "type": "user",
+              "message": "={{ $json.userMessage }}"
+            },
+            {
+              "type": "ai",
+              "message": "={{ $json.resposta }}"
+            }
+          ]
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryManager",
+      "typeVersion": 1.1,
+      "position": [
+        1380,
+        0
+      ],
+      "id": "a1b2c3d4-0009-4000-8000-000000000009",
+      "name": "Gravar Turno na Memória"
+    },
+    {
+      "parameters": {
+        "jsCode": "const s = $('Sanitizar & Marcar Estado').item.json;\nreturn [{\n  json: {\n    output: s.resposta,\n    resposta: s.resposta,\n    estagio_atual: s.estagio_atual,\n    nome_usuario: s.nome_usuario,\n    setor_usuario: s.setor_usuario\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1620,
+        0
+      ],
+      "id": "a1b2c3d4-0010-4000-8000-000000000010",
+      "name": "Formatar Resposta Chat"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Normalizar Entrada').item.json.sessionId }}",
+        "contextWindowLength": 12
+      },
+      "id": "c8fd3985-ce3d-464a-9726-e0ec75d9acbb",
+      "name": "Window Buffer Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        480,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash",
+        "options": {
+          "temperature": 0.1,
+          "maxOutputTokens": 1024
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        220
+      ],
+      "id": "e76f7cd4-189b-45b5-92ca-1ed30a31c075",
+      "name": "Google Gemini Chat Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "gVMH2T1624AUVtgA",
+          "name": "GEMINI - PRODUÇÃO"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash",
+        "options": {
+          "temperature": 0.3,
+          "maxOutputTokens": 2048
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        840,
+        480
+      ],
+      "id": "a1b2c3d4-0011-4000-8000-000000000011",
+      "name": "Google Gemini Chat Model (Agentes)",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "gVMH2T1624AUVtgA",
+          "name": "GEMINI - PRODUÇÃO"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "Normalizar Entrada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar Entrada": {
+      "main": [
+        [
+          {
+            "node": "Ler Histórico (Somente Leitura)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ler Histórico (Somente Leitura)": {
+      "main": [
+        [
+          {
+            "node": "Preparar Contexto do Juiz",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Contexto do Juiz": {
+      "main": [
+        [
+          {
+            "node": "Juiz de Maturidade",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Juiz de Maturidade": {
+      "main": [
+        [
+          {
+            "node": "Máquina de Estados & Prompts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Máquina de Estados & Prompts": {
+      "main": [
+        [
+          {
+            "node": "Roteador de Estágio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Roteador de Estágio": {
+      "main": [
+        [
+          {
+            "node": "Agente Arquiteto (Matriz)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agente Fechamento",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agente Mentor (Socrático)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agente Arquiteto (Matriz)": {
+      "main": [
+        [
+          {
+            "node": "Sanitizar & Marcar Estado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agente Fechamento": {
+      "main": [
+        [
+          {
+            "node": "Sanitizar & Marcar Estado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agente Mentor (Socrático)": {
+      "main": [
+        [
+          {
+            "node": "Sanitizar & Marcar Estado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sanitizar & Marcar Estado": {
+      "main": [
+        [
+          {
+            "node": "Gravar Turno na Memória",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar Turno na Memória": {
+      "main": [
+        [
+          {
+            "node": "Formatar Resposta Chat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Window Buffer Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Ler Histórico (Somente Leitura)",
+            "type": "ai_memory",
+            "index": 0
+          },
+          {
+            "node": "Gravar Turno na Memória",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Juiz de Maturidade",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model (Agentes)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agente Arquiteto (Matriz)",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Agente Fechamento",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Agente Mentor (Socrático)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "98986c4dc0b4b2af9fd0666d254f8b80e6e6b2044e2f3f3eedc76242999f4b5e"
+  }
+}
