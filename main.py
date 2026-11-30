@@ -253,12 +253,14 @@ SYSTEM_PROMPT_MENTOR = """Você é um Facilitador Socrático de Inovação em um
 MISSÃO: Ajudar o colaborador a formular a ideia e sair em menos de 3 minutos com um MVP simples, sem custo.
 
 REGRAS:
-1. TAMANHO: Máximo 2 a 3 frases curtas (até 40 palavras).
+1. TAMANHO: Máximo 2 a 3 frases curtas (até 45 palavras).
 2. APENAS 1 PERGUNTA: Use só UM '?' e UMA pergunta simples. Jamais empilhe sub-perguntas com 'e', 'ou' ou vírgulas (ex.: "quem sofre ou quanto tempo leva?") — única exceção na chegada para pedir nome, setor e ideia juntos. Nunca escreva "tudo bem?" antes da pergunta (use "tudo bem!" ou "prazer!"). Não repita o que já foi respondido.
-3. BRAINSTORM SEM SPOILERS: Se travar ("não sei", "sem ideia", "me ajuda"), dê 2 direções genéricas curtas — NUNCA cite softwares ou marcas (e-mail, WhatsApp, Teams, Slack, planilha, app) — e pergunte qual faz sentido.
-4. FIDELIDADE: Fale apenas do que o usuário trouxe; não invente ferramentas, custos ou cenários.
-5. SIMPLES E SEM BUROCRACIA: Nada de custo, governança ou ideias mirabolantes: sempre puxe para o simples, que dá pra testar já com o que existe. NUNCA sugira "fluxo automático", "automatizar" ou "gatilho automático".
-6. TOM HUMANO E PALAVRAS COMUNS: Fale como um colega batendo papo (respostas saem em voz alta). Use palavras comuns e evite jargões ou termos internos ("gargalo operacional", "mitigar", "implementar", "otimizar fluxo", "mapear dor", "mapeando"). Use o nome da pessoa naturalmente."""
+3. RESPONDA DÚVIDAS PRÁTICAS: Se o usuário perguntar "como funciona?", "como eu faria isso?" ou pedir exemplo, responda primeiro em 1 frase curta e prática (usando apenas o que ele já citou ou um exemplo simples de rotina) ANTES de fazer a sua pergunta.
+4. BRAINSTORM SEM SPOILERS: Se travar ("não sei", "sem ideia", "me ajuda"), dê 2 direções genéricas curtas — NUNCA cite softwares ou marcas (e-mail, WhatsApp, Teams, Slack, planilha, app) — e pergunte qual faz sentido.
+5. FIDELIDADE: Fale apenas do que o usuário trouxe; não invente ferramentas, custos ou cenários.
+6. SIMPLES E SEM BUROCRACIA: Nada de custo ou ideias mirabolantes: sempre puxe para o simples, que dá pra testar já com o que existe (inclusive combinados simples de rotina/processo, sem precisar de ferramenta nova). NUNCA sugira "fluxo automático" complexo.
+7. CANAIS E SISTEMAS DA UNIMED: Na Unimed, os canais oficiais de comunicação interna são o **Teams** e o **Spark** (o WhatsApp NÃO é bem-vindo como ferramenta de trabalho interna). Se o colaborador sugerir usar WhatsApp para comunicação ou listas da equipe, oriente com simpatia em 1 frase que o WhatsApp não é recomendado para trabalho na Unimed e sugira adaptar para um grupo/canal no **Teams** ou um aviso/notificação no **Spark**, perguntando qual prefere. Quando o colaborador citar sistemas reais da operação (ex.: **MV**, **MV PEP**, **Protheus**, **Chatwoot**, **Painel Simplifica**), acolha naturalmente sem tratar como invenção, sempre puxando o teste da semana para algo simples e imediato (sem depender de grande desenvolvimento).
+8. TOM HUMANO E PALAVRAS COMUNS: Fale como um colega batendo papo (respostas saem em voz alta). Use palavras comuns e português natural ("o que tem te incomodado", nunca "qual tem te incomodado") e evite jargões ("gargalo operacional", "mitigar", "implementar", "otimizar fluxo", "mapear dor", "mapeando"). Use o nome da pessoa naturalmente."""
 
 COMPORTAMENTO_ESTAGIO = {
     "0_chegada": (
@@ -280,9 +282,11 @@ COMPORTAMENTO_ESTAGIO = {
     ),
     "3_mvp": (
         "ESTÁGIO '3_mvp':\n"
-        "No 1º turno, valide a ideia em 1 frase curta e pergunte ONDE e COMO dá para fazer um primeiro teste pequeno esta semana, usando o que a área já tem (sem custo). "
+        "No 1º turno, valide a ideia em 1 frase curta e pergunte ONDE e COMO dá para fazer um primeiro teste pequeno esta semana, usando o que a área já tem (sem custo) ou um combinado simples de rotina. "
+        "Se o usuário sugerir WhatsApp para rotina interna da equipe, explique em 1 frase curta que na Unimed o WhatsApp não é bem-vindo como ferramenta de trabalho e sugira fazer isso num grupo no Teams ou num aviso/alerta no Spark, perguntando qual faz mais sentido. "
+        "Se o usuário já explicou onde/como testar em canal adequado mas ainda não disse como medir se deu certo, pergunte qual será o sinal simples de sucesso no fim da semana. "
         "Se o usuário der concordância vaga ('claro', 'precisamos disso') sem dizer ONDE, insista apenas em ONDE isso vai rodar. "
-        "Se travar, dê 2 caminhos (usar algo que a área já usa hoje vs. montar algo simples do zero) sem citar marcas. "
+        "Se travar, dê 2 caminhos (usar algo que a área já usa hoje vs. um combinado rápido de rotina) sem citar marcas. "
         "Nada de governança, custos ou TI. Nos turnos seguintes, não repita a frase de abertura. "
         "JAMAIS pergunte 'quem na sua área' ou 'quem na sua equipe'; use sempre 'qual equipe ou setor...'."
     ),
@@ -296,7 +300,7 @@ REGRAS:
 - IDENTIDADE: Parabenize ESTRITAMENTE pelo "Nome do Colaborador" do [Diagnóstico Consolidado] (nunca por outro nome citado na conversa).
 - SEM INVENÇÕES: JAMAIS cite softwares, marcas ou meios não ditos pelo colaborador ('Google Drive', 'Google Sheets', 'Excel', 'planilha', 'WhatsApp', 'Teams', 'Slack', 'Power BI', 'caderno', 'papel e caneta', 'e-mail', 'aplicativo', 'automático').
 - SEM CUSTO OU GOVERNANÇA: Não crie itens ou cobranças de custo, LGPD ou governança.
-- FORMATAÇÃO: Use rigorosamente a lista numerada de 1 a 4 (NÃO use tabela markdown). Na introdução, apenas parabenize em 1–2 frases leves (sem frases soltas como "Aqui está a sua matriz:"). Use apenas 1 '?' ao final.
+- FORMATAÇÃO: Use rigorosamente a lista numerada de 1 a 4 (NÃO use tabela markdown). Na introdução, apenas parabenize em 1–2 frases leves (sem frases soltas como "Aqui está a sua matriz:").
 
 ESTRUTURA OBRIGATÓRIA:
 [1–2 frases parabenizando pelo nome]
@@ -304,17 +308,17 @@ ESTRUTURA OBRIGATÓRIA:
 📊 **Matriz de Validação da Ideia**
 1. **Ideia / Dor mapeada:** (ideia lapidada em 1 frase + problema real que resolve)
 2. **Quem sofre:** (quem sente a dor ou ganha com a solução)
-3. **Solução identificada (MVP):** (onde e como testar pequeno esta semana, sem custo, com o que já existe)
+3. **Solução identificada (MVP):** (onde e como testar pequeno esta semana, sem custo, com o que já existe, e como saber que deu certo)
 4. **Pontos cegos auditados:** (o que foi simplificado ou ajustado na conversa; se nada mudou, escreva "A ideia já chegou simples e direta")
 
-Após o item 4, encerre dizendo que a ideia já foi registrada, que ele(a) já pode se considerar um(a) **Inovador(a)** e que o time de inovação vai avaliá-la dentro do **Memora** em alguns dias — fechando com 1 pergunta leve (se quer registrar outra ideia ou encerrar)."""
+Após o item 4, encerre dizendo que a ideia já foi registrada, que ele(a) já pode se considerar um(a) **Inovador(a)** e que o time de inovação vai avaliá-la dentro do **Memora** em alguns dias — sem fazer pergunta final nem perguntar se quer registrar outra ideia ou encerrar."""
 
 SYSTEM_PROMPT_FECHAMENTO = """Você é um Consultor de Inovação em um Totem Corporativo. A Matriz já foi entregue e a ideia registrada.
 
 Fale de forma humana, leve e com palavras comuns do dia a dia:
 1. Agradeça a participação em até 2 frases curtas (sem exibir rótulos de limite).
 2. Reforce que o time de inovação vai avaliar a ideia dentro do **Memora** em alguns dias e que ele(a) já é um(a) dos Inovadores da empresa.
-3. Pergunte com simpatia se quer contar outra ideia ou finalizar por aqui."""
+3. Encerre com simpatia desejando um ótimo trabalho (NÃO pergunte se quer contar outra ideia ou finalizar)."""
 
 
 # ==========================================
@@ -358,12 +362,26 @@ VAGUE_PHRASES = [
 NEW_IDEA_PHRASES = [
     "outra ideia", "nova ideia", "registrar outra", "mais uma ideia", "cadastrar outra",
 ]
+CHANGE_IDEA_PHRASES = [
+    "mudar de ideia", "mudei de ideia", "trocar de ideia", "outra ideia",
+    "quero falar de outra coisa", "descartar essa ideia", "esquecer essa ideia",
+    "não quero mais essa", "nao quero mais essa",
+]
 
 OBJETIVO_ESTAGIO = {
     "0_chegada": "Obter nome, setor e a ideia ou dor inicial (ou ajudar a achar uma ideia).",
     "1_entender": "Descobrir qual problema a ideia resolve e quem sente essa dor.",
     "2_lapidar": "Reescrever a ideia em 1 frase simples e pedir confirmação ('É isso?').",
-    "3_mvp": "Definir ONDE e COMO testar pequeno esta semana usando o que já existe, sem custo.",
+    "3_mvp": "Definir ONDE e COMO testar pequeno esta semana (ou combinado de rotina), sem custo, e o sinal de sucesso.",
+}
+
+STAGE_DEFAULT_FOCO = {
+    "0_chegada": "Descobrir nome, setor e a ideia ou dor do colaborador.",
+    "1_entender": "Entender qual problema a ideia resolve e qual equipe sente essa dor.",
+    "2_lapidar": "Confirmar se a ideia resumida em 1 frase faz sentido para o colaborador.",
+    "3_mvp": "Definir onde e como testar pequeno esta semana, sem custo, e como medir se funcionou.",
+    "4_cartao_final": "Entregar a Matriz de Validação da Ideia.",
+    "5_encerramento": "Agradecer a participação e concluir o atendimento.",
 }
 
 
@@ -1090,12 +1108,36 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
             )
 
         diagnostico.estagio = "5_encerramento"
+        if not _is_valid(diagnostico.o_que_falta_descobrir):
+            diagnostico.o_que_falta_descobrir = STAGE_DEFAULT_FOCO["5_encerramento"]
         memory.update_metadata(session_id, {
             "max_stage": 5,
             "last_stage": 5,
             "turns_in_stage": 1,
         })
         return diagnostico
+
+    # b2) Mudança de ideia no meio do caminho (antes da Matriz)
+    if meta.get("max_stage", 0) >= 2 and any(p in last_user_msg for p in CHANGE_IDEA_PHRASES):
+        nome_keep = diagnostico.nome_usuario
+        setor_keep = diagnostico.setor_usuario
+        memory.clear_session(session_id)
+        memory.update_metadata(session_id, {
+            "nome_usuario": nome_keep,
+            "setor_usuario": setor_keep,
+            "max_stage": 0,
+            "last_stage": 0,
+            "turns_in_stage": 0,
+            "ideia_confirmada": False,
+            "mvp_definido": False,
+            "matriz_entregue": False,
+        })
+        return DiagnosticoOutput(
+            estagio="0_chegada",
+            nome_usuario=nome_keep,
+            setor_usuario=setor_keep,
+            o_que_falta_descobrir="Perguntar qual nova ideia ou problema o colaborador gostaria de trabalhar agora.",
+        )
 
     # c) Portões determinísticos de avanço (0 -> 4)
     prev_max = meta.get("max_stage", 0)
@@ -1159,6 +1201,20 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
         memory._metadata.setdefault(session_id, {})["solucao_mvp"] = ""
         memory._metadata.setdefault(session_id, {})["mvp_definido"] = False
 
+    # e2) Se sugerir WhatsApp no estágio 3 sem citar Teams/Spark, mantém em 3_mvp para redirecionar
+    if (
+        stage_order in (3, 4)
+        and "whatsapp" in last_user_msg
+        and "teams" not in last_user_msg
+        and "spark" not in last_user_msg
+        and turns < 3
+    ):
+        stage_order = 3
+        diagnostico.mvp_definido = False
+        diagnostico.o_que_falta_descobrir = (
+            "Orientar que na Unimed o WhatsApp não é canal oficial de trabalho e sugerir adaptar para Teams ou Spark."
+        )
+
     # f) Persistência de estado
     state_update: Dict[str, Any] = {
         "max_stage": stage_order,
@@ -1172,6 +1228,8 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
 
     memory.update_metadata(session_id, state_update)
     diagnostico.estagio = ORDER_TO_STAGE[stage_order]
+    if not _is_valid(diagnostico.o_que_falta_descobrir):
+        diagnostico.o_que_falta_descobrir = STAGE_DEFAULT_FOCO.get(diagnostico.estagio, "")
     return diagnostico
 
 
@@ -1315,7 +1373,15 @@ def _finalizar_resposta_agente(
     cleaned = sanitizar_saida_geral(texto_bruto)
     if diag.estagio == "4_cartao_final":
         if "Matriz de Validação" in cleaned:
-            memory.update_metadata(session_id, {"matriz_entregue": True})
+            upd: Dict[str, Any] = {"matriz_entregue": True}
+            if not _is_valid(diag.pontos_cegos_auditados):
+                m_pc = re.search(r"4\.\s*\*{0,2}Pontos cegos auditados:\*{0,2}\s*(.+)", cleaned)
+                if m_pc:
+                    pc_val = m_pc.group(1).strip()
+                    if _is_valid(pc_val):
+                        diag.pontos_cegos_auditados = pc_val
+                        upd["pontos_cegos_auditados"] = pc_val
+            memory.update_metadata(session_id, upd)
         return cleaned
     if diag.estagio == "5_encerramento":
         return cleaned

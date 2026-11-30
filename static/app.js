@@ -37,11 +37,20 @@
   const metaSolucaoEl = document.getElementById("meta-solucao");
   const metaPontosCegosEl = document.getElementById("meta-pontos-cegos");
   const metaFocoEl = document.getElementById("meta-foco");
+  const metaSessionEl = document.getElementById("meta-session");
   const metaConfirmadaEl = document.getElementById("meta-confirmada");
   const metaMvpEl = document.getElementById("meta-mvp");
   const metaMatrizEl = document.getElementById("meta-matriz");
   const metaTurnosEl = document.getElementById("meta-turnos");
   const resetBtnEl = document.getElementById("reset-btn");
+  const sessionBadgeEl = document.getElementById("session-badge");
+  const sessionBadgeNameEl = document.getElementById("session-badge-name");
+  const sessionModalEl = document.getElementById("session-modal");
+  const sessionFormEl = document.getElementById("session-form");
+  const sessionInputEl = document.getElementById("session-input");
+  const btnRandomSessionEl = document.getElementById("btn-random-session");
+  const btnCancelSessionEl = document.getElementById("btn-cancel-session");
+  const modalCloseBtnEl = document.getElementById("modal-close-btn");
   const statusBarEl = document.getElementById("status-bar");
   const stopAudioBtnEl = document.getElementById("stop-audio-btn");
   const chatFormEl = document.getElementById("chat-form");
@@ -53,14 +62,25 @@
   const audioFileInputEl = document.getElementById("audio-file-input");
 
   function createSessionId() {
-    if (window.crypto && typeof window.crypto.randomUUID === "function") {
-      return "totem-" + window.crypto.randomUUID();
-    }
-    return "totem-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
+    const now = new Date();
+    const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
+    const rand = Math.random().toString(36).slice(2, 6);
+    return `sessao-${dateStr}-${rand}`;
+  }
+
+  function getInitialSessionId() {
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const q = urlParams.get("session") || urlParams.get("sessionId");
+      if (q && q.trim()) return q.trim();
+      const stored = localStorage.getItem("totem_session_id");
+      if (stored && stored.trim()) return stored.trim();
+    } catch (_) {}
+    return createSessionId();
   }
 
   const state = {
-    sessionId: createSessionId(),
+    sessionId: getInitialSessionId(),
     ttsEnabled: true,
     isBusy: false,
     isRecording: false,
@@ -74,8 +94,35 @@
     diagOpen: false,
     matrixOpen: false,
     matrixRawText: "",
+    matrixItems: null,
     lastDiag: {},
+    messages: [],
   };
+
+  function saveSessionCache() {
+    try {
+      localStorage.setItem("totem_session_id", state.sessionId);
+      const payload = {
+        messages: state.messages || [],
+        diag: state.lastDiag || {},
+        matrixRawText: state.matrixRawText || "",
+        matrixItems: state.matrixItems || null,
+      };
+      localStorage.setItem(`totem_cache_${state.sessionId}`, JSON.stringify(payload));
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function loadSessionCache(sessionId) {
+    try {
+      const raw = localStorage.getItem(`totem_cache_${sessionId}`);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch (_) {
+      return null;
+    }
+  }
 
   /**
    * Fila de reprodução sequencial de chunks de áudio ordenados por `seq`.
@@ -320,6 +367,12 @@
     if (metaTurnosEl) {
       metaTurnosEl.textContent = String(diag.turns_in_stage ?? 0);
     }
+    if (metaSessionEl) {
+      metaSessionEl.textContent = state.sessionId;
+    }
+    if (sessionBadgeNameEl) {
+      sessionBadgeNameEl.textContent = state.sessionId;
+    }
 
     if (stageStepsEl) {
       const parsedNum = parseInt(String(estagio).split("_")[0], 10);
@@ -331,6 +384,7 @@
         dot.classList.toggle("done", idx < stageNum || (stageNum >= 4 && idx < 4));
       }
     }
+    saveSessionCache();
   }
 
   function toggleDiagPanel(forceOpen) {
@@ -473,6 +527,15 @@
   function renderMatrixPanel(items, rawMatrix, isStreaming = false) {
     if (!matrixBodyEl) return;
     state.matrixRawText = rawMatrix || "";
+    state.matrixItems = items || null;
+    if (!isStreaming && Array.isArray(items)) {
+      const pcItem = items.find((it) => it.num === 4 && it.body);
+      if (pcItem && (!state.lastDiag || !state.lastDiag.pontos_cegos_auditados)) {
+        state.lastDiag = { ...(state.lastDiag || {}), pontos_cegos_auditados: pcItem.body };
+        setMetaField(metaPontosCegosEl, pcItem.body, "Nenhum ajuste registrado");
+      }
+    }
+    if (!isStreaming) saveSessionCache();
     if (matrixToggleEl) matrixToggleEl.hidden = false;
 
     const nome = (state.lastDiag && state.lastDiag.nome_usuario) || "";
@@ -660,7 +723,7 @@
     }
   }
 
-  function appendMessage(role, initialText = "", showCursor = false) {
+  function appendMessage(role, initialText = "", showCursor = false, skipSave = false) {
     const row = document.createElement("div");
     row.className = `message-row ${role}`;
 
@@ -672,6 +735,13 @@
     chatMessagesEl.appendChild(row);
     scrollChatToBottom();
 
+    let msgIndex = -1;
+    if (!skipSave) {
+      state.messages.push({ role, text: initialText });
+      msgIndex = state.messages.length - 1;
+      saveSessionCache();
+    }
+
     return {
       row,
       bubble,
@@ -680,12 +750,19 @@
         this.text = newText;
         renderSafeMarkdown(this.bubble, this.text, cursor);
         scrollChatToBottom();
+        if (msgIndex >= 0 && state.messages[msgIndex]) {
+          state.messages[msgIndex].text = newText;
+          if (!cursor) {
+            saveSessionCache();
+          }
+        }
       },
     };
   }
 
   function showWelcomeMessage() {
     chatMessagesEl.textContent = "";
+    state.messages = [];
     appendMessage("assistant", WELCOME_MESSAGE, false);
   }
 
@@ -1244,7 +1321,40 @@
     }
   }
 
-  async function resetConversation() {
+  function updateSessionUI(sessionId) {
+    state.sessionId = sessionId;
+    try {
+      localStorage.setItem("totem_session_id", sessionId);
+    } catch (_) {}
+    if (sessionBadgeNameEl) {
+      sessionBadgeNameEl.textContent = sessionId;
+    }
+    if (metaSessionEl) {
+      metaSessionEl.textContent = sessionId;
+    }
+  }
+
+  function openSessionModal(initialValue = "") {
+    if (!sessionModalEl) return;
+    const val = initialValue || createSessionId();
+    if (sessionInputEl) {
+      sessionInputEl.value = val;
+    }
+    sessionModalEl.removeAttribute("hidden");
+    setTimeout(() => {
+      if (sessionInputEl) {
+        sessionInputEl.focus();
+        sessionInputEl.select();
+      }
+    }, 50);
+  }
+
+  function closeSessionModal() {
+    if (!sessionModalEl) return;
+    sessionModalEl.setAttribute("hidden", "true");
+  }
+
+  async function resetConversation(targetSessionId = null) {
     if (state.isRecording && state.mediaRecorder) {
       state.mediaRecorder.onstop = null;
       try {
@@ -1266,7 +1376,14 @@
     setBusy(false);
 
     const oldSessionId = state.sessionId;
-    state.sessionId = createSessionId();
+    const nextSessionId = (targetSessionId && targetSessionId.trim()) ? targetSessionId.trim() : createSessionId();
+    state.messages = [];
+    state.matrixItems = null;
+    try {
+      localStorage.removeItem(`totem_cache_${oldSessionId}`);
+      localStorage.removeItem(`totem_cache_${nextSessionId}`);
+    } catch (_) {}
+    updateSessionUI(nextSessionId);
 
     try {
       await fetch("/api/reset", {
@@ -1284,6 +1401,7 @@
     setStatus("");
     textInputEl.value = "";
     showWelcomeMessage();
+    saveSessionCache();
     textInputEl.focus();
   }
 
@@ -1291,7 +1409,24 @@
   chatFormEl.addEventListener("submit", (event) => {
     event.preventDefault();
     const val = textInputEl.value;
-    if (!val.trim() || state.isBusy) return;
+    const trimmed = val.trim();
+    if (!trimmed || state.isBusy) return;
+
+    // Comando rápido para inspecionar flags e gerenciar sessão
+    if (trimmed.toLowerCase() === "/flag" || trimmed.toLowerCase() === "/session" || trimmed.toLowerCase() === "/sessao") {
+      textInputEl.value = "";
+      appendMessage("user", trimmed, false);
+      const isConf = state.lastDiag && state.lastDiag.ideia_confirmada ? "Sim" : "Não";
+      const isMvp = state.lastDiag && state.lastDiag.mvp_definido ? "Sim" : "Não";
+      const isMatriz = state.lastDiag && state.lastDiag.matriz_entregue ? "Sim" : "Não";
+      const stg = (state.lastDiag && state.lastDiag.estagio) || "0_chegada";
+      const turns = (state.lastDiag && state.lastDiag.turns_in_stage) ?? 0;
+      const flagInfo = `🏷️ **Sessão Atual**: \`${state.sessionId}\`\n\n- **Estágio**: \`${stg}\`\n- **Ideia confirmada**: ${isConf}\n- **MVP definido**: ${isMvp}\n- **Matriz entregue**: ${isMatriz}\n- **Turnos no estágio**: ${turns}\n\n*Abrindo modal de sessão...*`;
+      appendMessage("assistant", flagInfo, false);
+      setTimeout(() => openSessionModal(state.sessionId), 450);
+      return;
+    }
+
     textInputEl.value = "";
     sendChatMessage(val);
   });
@@ -1360,8 +1495,58 @@
     });
   }
 
+  // Modal de Criação / Gerenciamento de Sessão
+  if (sessionBadgeEl) {
+    sessionBadgeEl.addEventListener("click", () => {
+      openSessionModal(state.sessionId);
+    });
+  }
+
+  if (sessionFormEl) {
+    sessionFormEl.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const raw = sessionInputEl.value.trim();
+      const sanitized = raw.replace(/\s+/g, "-") || createSessionId();
+      closeSessionModal();
+      resetConversation(sanitized);
+    });
+  }
+
+  if (btnRandomSessionEl) {
+    btnRandomSessionEl.addEventListener("click", () => {
+      if (sessionInputEl) {
+        sessionInputEl.value = createSessionId();
+        sessionInputEl.focus();
+        sessionInputEl.select();
+      }
+    });
+  }
+
+  if (btnCancelSessionEl) {
+    btnCancelSessionEl.addEventListener("click", () => {
+      closeSessionModal();
+    });
+  }
+
+  if (modalCloseBtnEl) {
+    modalCloseBtnEl.addEventListener("click", () => {
+      closeSessionModal();
+    });
+  }
+
+  if (sessionModalEl) {
+    sessionModalEl.addEventListener("click", (e) => {
+      if (e.target === sessionModalEl) {
+        closeSessionModal();
+      }
+    });
+  }
+
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      if (sessionModalEl && !sessionModalEl.hasAttribute("hidden")) {
+        closeSessionModal();
+      }
       if (state.diagOpen) toggleDiagPanel(false);
       if (state.matrixOpen) toggleMatrixPanel(false);
     }
@@ -1373,13 +1558,29 @@
   });
 
   resetBtnEl.addEventListener("click", () => {
-    resetConversation();
+    openSessionModal();
   });
 
   // Init
-  updateStageBadge("0_chegada");
-  updateDiagnosticPanel({ estagio: "0_chegada", turns_in_stage: 0 });
+  updateSessionUI(state.sessionId);
+  const cachedSession = loadSessionCache(state.sessionId);
+  if (cachedSession && Array.isArray(cachedSession.messages) && cachedSession.messages.length > 0) {
+    state.messages = cachedSession.messages;
+    chatMessagesEl.textContent = "";
+    for (const msg of cachedSession.messages) {
+      appendMessage(msg.role, msg.text, false, true);
+    }
+    const cachedDiag = cachedSession.diag || { estagio: "0_chegada", turns_in_stage: 0 };
+    updateStageBadge(cachedDiag.estagio || "0_chegada");
+    updateDiagnosticPanel(cachedDiag);
+    if (cachedSession.matrixItems && cachedSession.matrixItems.length > 0) {
+      renderMatrixPanel(cachedSession.matrixItems, cachedSession.matrixRawText || "", false);
+    }
+  } else {
+    updateStageBadge("0_chegada");
+    updateDiagnosticPanel({ estagio: "0_chegada", turns_in_stage: 0 });
+    showWelcomeMessage();
+  }
   updateTtsToggleUI();
-  showWelcomeMessage();
   loadAudioStatus();
 })();
