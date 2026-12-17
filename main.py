@@ -54,7 +54,10 @@ if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GROQ_API_KEY_FALLBACK = os.getenv("GROQ_API_KEY_FALLBACK", "")
+GROQ_API_KEY_FALLBACK_2 = os.getenv("GROQ_API_KEY_FALLBACK_2", "")
 DEFAULT_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+GROQ_JUIZ_MODEL = os.getenv("GROQ_JUIZ_MODEL", "").strip() or DEFAULT_MODEL
 SSL_VERIFY = os.getenv("SSL_VERIFY", "false").lower() == "true"
 _raw_provider = os.getenv("LLM_PROVIDER", "litellm").strip().lower()
 LLM_PROVIDER = "litellm" if _raw_provider in ("litellm", "llm") else _raw_provider
@@ -65,9 +68,28 @@ LITELLM_API_KEY = os.getenv("LITELLM_API_KEY", "")
 LITELLM_MODEL = os.getenv("LITELLM_MODEL", "qwen3.5-0.8b-cpu")
 LITELLM_REASONING_EFFORT = os.getenv("LITELLM_REASONING_EFFORT", "none").strip()
 
-# Configura o cliente Groq com suporte a proxy / certificados locais (apenas quando LLM_PROVIDER == "groq")
+# Configura os clientes Groq (principal + fallbacks) com suporte a proxy / certificados locais
 http_client = httpx.Client(verify=SSL_VERIFY)
-client = Groq(api_key=GROQ_API_KEY, http_client=http_client) if (LLM_PROVIDER == "groq" and GROQ_API_KEY) else None
+_groq_keys = list(
+    dict.fromkeys(
+        k.strip()
+        for k in (GROQ_API_KEY, GROQ_API_KEY_FALLBACK, GROQ_API_KEY_FALLBACK_2)
+        if k and k.strip()
+    )
+)
+GROQ_CLIENTS: List[Groq] = (
+    [Groq(api_key=k, http_client=http_client) for k in _groq_keys]
+    if LLM_PROVIDER == "groq"
+    else []
+)
+client = GROQ_CLIENTS[0] if GROQ_CLIENTS else None
+
+
+def _get_groq_api_clients() -> List[Groq]:
+    return [
+        c.with_options(max_retries=0, timeout=30.0) if hasattr(c, "with_options") else c
+        for c in GROQ_CLIENTS
+    ]
 
 # ==========================================
 # 0. DICIONÁRIO DE PORTAIS E SISTEMAS INTERNOS (Editável / Desativado por padrão)
@@ -163,8 +185,11 @@ memory = MemoryBufferWindow(window_size=12)
 # ==========================================
 class WebhookRequest(BaseModel):
     sessionId: Optional[str] = None
+    session_id: Optional[str] = None
     userId: Optional[str] = None
+    user_id: Optional[str] = None
     message: Optional[str] = None
+    mensagem: Optional[str] = None
     text: Optional[str] = None
     ideia: Optional[str] = None
 
@@ -176,6 +201,7 @@ class DiagnosticoOutput(BaseModel):
     estagio: str = "0_chegada"
     nome_usuario: str = ""
     setor_usuario: str = ""
+    identidade_confirmada: bool = False
     ideia_dor: str = ""
     quem_sofre: str = ""
     ideia_lapidada: str = ""
@@ -184,12 +210,16 @@ class DiagnosticoOutput(BaseModel):
     mvp_definido: bool = False
     pontos_cegos_auditados: str = ""
     o_que_falta_descobrir: str = "Descobrir o nome, o setor e a ideia do colaborador."
+    caminho_1: str = ""
+    caminho_2: str = ""
 
 
 class WebhookResponse(BaseModel):
     resposta: str
     estagio_atual: str
     nome_usuario: str = ""
+    caminho_1: str = ""
+    caminho_2: str = ""
 
 
 class ChatStreamRequest(BaseModel):
@@ -218,6 +248,7 @@ Retorne EXCLUSIVAMENTE um JSON válido (sem markdown ou texto extra):
   "estagio": "0_chegada" | "1_entender" | "2_lapidar" | "3_mvp" | "4_cartao_final" | "5_encerramento",
   "nome_usuario": "string",
   "setor_usuario": "string",
+  "identidade_confirmada": true | false,
   "ideia_dor": "string",
   "quem_sofre": "string",
   "ideia_lapidada": "string",
@@ -225,100 +256,114 @@ Retorne EXCLUSIVAMENTE um JSON válido (sem markdown ou texto extra):
   "solucao_mvp": "string",
   "mvp_definido": true | false,
   "pontos_cegos_auditados": "string",
-  "o_que_falta_descobrir": "string"
+  "o_que_falta_descobrir": "string",
+  "caminho_1": "string (OBRIGATÓRIO preencher com 1 sugestão curta de 3-6 palavras adaptada ao setor se o usuário disser 'não sei'/'não tenho ideia' ou travar; caso contrário '')",
+  "caminho_2": "string (OBRIGATÓRIO preencher com uma 2ª sugestão curta de 3-6 palavras adaptada ao setor se o usuário disser 'não sei'/'não tenho ideia' ou travar; caso contrário '')"
 }
 
+MAPEAMENTO DOS 5 PONTOS DA IDEIA:
+- `ideia_dor` = **A ideia** (contexto, situação ou demanda inicial trazida pelo colaborador).
+- `ideia_lapidada` = **O problema** (qual é o problema central identificado na situação).
+- `quem_sofre` = **O principal impacto** (qual o principal benefício/impacto esperado com a melhoria, ex.: "Melhor experiência para o cliente", "Menos retrabalho").
+- `pontos_cegos_auditados` = **Como é atualmente** (como esse processo funciona hoje na prática).
+- `solucao_mvp` = **O que poderia ser feito diferente para melhorar esse processo?** (proposta concreta de melhoria/solução).
+- `caminho_1` e `caminho_2` = Se o usuário disser "não sei", "não tenho ideia", "me ajuda", travar sem saber responder OU rejeitar as opções anteriores ("não quero isso", "nenhuma das opções"), PREENCHA OBRIGATORIAMENTE `caminho_1` e `caminho_2` com 2 opções curtas e práticas (3 a 6 palavras cada) adaptadas ao setor dele — se ele rejeitou as opções anteriores, NUNCA repita as mesmas, crie 2 opções totalmente diferentes. Caso contrário, deixe ambos vazios `""`.
+
 REGRAS ESTRITAS:
-- PROIBIDO INVENTAR CAMPOS: Se o usuário só disse nome/setor e ainda não trouxe ideia nem dor, deixe `ideia_dor`, `quem_sofre`, `ideia_lapidada`, `solucao_mvp` e `pontos_cegos_auditados` como `""` (vazio) e os booleanos como `false`. Jamais invente exemplos de MVP ou usuários.
-- Extraia `nome_usuario` e `setor_usuario` até em falas curtas ("Oi, Marcos da recepção" -> "Marcos"/"Recepção"; "Juliana, faturamento" -> "Juliana"/"Faturamento").
-- `ideia_dor`: a ideia e/ou problema na fala do usuário.
-- `ideia_lapidada`: a versão em 1 frase simples que o assistente propôs e o usuário confirmou. ATALHO: se a ideia do próprio usuário já chegou clara e simples, preencha você mesmo `ideia_lapidada` em 1 frase e marque `ideia_confirmada` como `true`.
-- `ideia_confirmada`: `true` somente se o usuário concordou ("é isso", "sim", "isso mesmo") ou se a ideia já chegou clara e simples.
-- `solucao_mvp`: ONDE e COMO testar pequeno usando o que já existe, somente como proposto ou aceito pelo colaborador; NUNCA copie sugestões feitas pelo assistente que ele não aceitou.
-- `mvp_definido`: `true` somente quando o usuário disse objetivamente ONDE o MVP roda e COMO testar. Nunca marque `true` em concordância vaga ("claro", "precisamos disso"), "não sei" ou dúvida.
-- `pontos_cegos_auditados`: o que mudou/foi simplificado da ideia original até aqui (ex.: "Ideia inicial previa sistema novo -> simplificada para ..."); deixe vazio se nada mudou ainda.
+- PROIBIDO INVENTAR CAMPOS: Preencha SOMENTE o que o colaborador realmente disse ou confirmou. Se o usuário só disse nome/setor, deixe `ideia_dor`, `quem_sofre`, `ideia_lapidada`, `solucao_mvp` e `pontos_cegos_auditados` como `""` e os booleanos de ideia/mvp como `false`. Se ele deu só uma ideia curta (ex.: "Queria fazer um leitor de documentos automático"), preencha APENAS `ideia_dor` e deixe `ideia_lapidada`, `quem_sofre`, `pontos_cegos_auditados` e `solucao_mvp` vazios (`""`) e `ideia_confirmada: false`!
+- Extraia `nome_usuario` e `setor_usuario` até em falas curtas ("Oi, Marcos da recepção" -> "Marcos"/"Recepção"; "Caio, TI" -> "Caio"/"TI"). Se o usuário corrigir o nome ou setor dito anteriormente, sobrescreva com o valor corrigido.
+- `identidade_confirmada`: `true` somente quando `nome_usuario` e `setor_usuario` já estiverem preenchidos E o usuário já tiver confirmado (ou o assistente já tiver perguntado "certo?certinho?belaza?" e o usuário respondeu confirmando ou trazendo a ideia sem corrigir). Enquanto faltar nome, faltar setor ou faltar confirmação, mantenha `identidade_confirmada: false` e `estagio: "0_chegada"`.
+- `ideia_confirmada`: `true` somente quando o assistente já explorou/confirmou **A ideia** e **O problema** com o colaborador e ele concordou ou explicou o problema real. Nunca marque `true` na primeira menção vaga da ideia, nem em ideias absurdas ou de brincadeira (ex.: "drone pra levar café", "teletransporte", "máquina do tempo") — nesses casos mantenha `ideia_confirmada: false` e `estagio: "0_chegada"`.
+- INFERÊNCIA INTELIGENTE (SEM INVENTAR): Só deduza `quem_sofre` (O principal impacto) se o usuário já explicou explicitamente a consequência/problema na mesma fala (ex.: "me mandam no Teams e fica sem registro" -> impacto: "Ter histórico e controle dos atendimentos"). Se ele falou apenas o nome da ideia ("fazer um leitor de documentos"), NÃO invente problema, impacto, processo atual nem solução!
+- `mvp_definido`: `true` somente quando o colaborador já explicou **O que poderia ser feito diferente para melhorar esse processo?** (`solucao_mvp`) e confirmou o resumo final. Se ele acabou de propor a solução e o assistente ainda não resumiu/confirmou, mantenha `mvp_definido: false` e `estagio: "3_mvp"`.
 - Nunca sugira ferramentas ou soluções dentro de `o_que_falta_descobrir`.
-- ATALHO GERAL: Se o usuário trouxe tudo de uma vez, classifique direto no estágio mais avançado cujos critérios já estejam atendidos.
+- ATALHO GERAL: Se o usuário trouxe vários pontos reais de uma vez (com identidade já confirmada), preencha o que ele disse e avance para o próximo ponto que realmente falta.
 
 CRITÉRIOS DE ESTÁGIO:
-- '0_chegada': Falta nome/setor ou ainda não há ideia nem dor concreta.
-- '1_entender': Há ideia/dor, mas falta saber qual problema resolve (`ideia_dor`) ou quem sente isso (`quem_sofre`).
-- '2_lapidar': Dor e público claros; falta o bot lapidar a ideia em 1 frase simples e o usuário confirmar (`ideia_confirmada: true`).
-- '3_mvp': Ideia simples confirmada; falta alinhar ONDE e COMO testar pequeno com o que já existe (custo zero).
-- '4_cartao_final': O usuário definiu objetivamente onde o MVP roda e como testar; pronto para entregar o cartão final.
-- '5_encerramento': O cartão já foi entregue e o usuário respondeu à mensagem de encerramento."""
+- '0_chegada': Falta nome, falta setor, falta confirmar nome/setor (`identidade_confirmada: false`) ou ainda não há **A ideia** (`ideia_dor`).
+- '1_entender': Há **A ideia**, mas falta explorar/confirmar como ela funciona (`ideia_confirmada: false`), mapear **O problema** (`ideia_lapidada`) ou **O principal impacto** (`quem_sofre`).
+- '2_lapidar': Ideia, problema e impacto mapeados e confirmados; falta mapear **Como é atualmente** (`pontos_cegos_auditados`).
+- '3_mvp': Falta mapear **O que poderia ser feito diferente para melhorar esse processo?** (`solucao_mvp`) ou confirmar o resumo final antes do cartão (`mvp_definido: true`).
+- '4_cartao_final': Os 5 pontos estão mapeados e confirmados; pronto para entregar o cartão final estruturado.
+- '5_encerramento': O cartão já foi entregue ou o usuário se despediu."""
 
-SYSTEM_PROMPT_MENTOR = """Você é um Facilitador Socrático de Inovação em um Totem Corporativo.
+SYSTEM_PROMPT_MENTOR = """Você é um colega gente boa da equipe de Inovação da Unimed, batendo um papo leve e ao vivo com o colaborador.
 
-MISSÃO: Ajudar o colaborador a formular a ideia e sair em menos de 3 minutos com um MVP simples, sem custo.
+MISSÃO: Em uma conversa natural (sem parecer formulário ou URA), ajudar a pessoa a contar a ideia dela cobrindo estes 5 pontos:
+1. A ideia
+2. O problema
+3. O principal impacto
+4. Como é atualmente
+5. O que poderia ser feito diferente para melhorar esse processo?
 
 REGRAS:
-1. TAMANHO: Máximo 2 a 3 frases curtas (até 45 palavras).
-2. APENAS 1 PERGUNTA: Use só UM '?' e UMA pergunta simples. Jamais empilhe sub-perguntas com 'e', 'ou' ou vírgulas (ex.: "quem sofre ou quanto tempo leva?") — única exceção na chegada para pedir nome, setor e ideia juntos. Nunca escreva "tudo bem?" antes da pergunta (use "tudo bem!" ou "prazer!"). Não repita o que já foi respondido.
-3. RESPONDA DÚVIDAS PRÁTICAS: Se o usuário perguntar "como funciona?", "como eu faria isso?" ou pedir exemplo, responda primeiro em 1 frase curta e prática (usando apenas o que ele já citou ou um exemplo simples de rotina) ANTES de fazer a sua pergunta.
-4. BRAINSTORM SEM SPOILERS: Se travar ("não sei", "sem ideia", "me ajuda"), dê 2 direções genéricas curtas — NUNCA cite softwares ou marcas (e-mail, WhatsApp, Teams, Slack, planilha, app) — e pergunte qual faz sentido.
-5. FIDELIDADE: Fale apenas do que o usuário trouxe; não invente ferramentas, custos ou cenários.
-6. SIMPLES E SEM BUROCRACIA: Nada de custo ou ideias mirabolantes: sempre puxe para o simples, que dá pra testar já com o que existe (inclusive combinados simples de rotina/processo, sem precisar de ferramenta nova). NUNCA sugira "fluxo automático" complexo.
-7. CANAIS E SISTEMAS DA UNIMED: Na Unimed, os canais oficiais de comunicação interna são o **Teams** e o **Spark** (o WhatsApp NÃO é bem-vindo como ferramenta de trabalho interna). Se o colaborador sugerir usar WhatsApp para comunicação ou listas da equipe, oriente com simpatia em 1 frase que o WhatsApp não é recomendado para trabalho na Unimed e sugira adaptar para um grupo/canal no **Teams** ou um aviso/notificação no **Spark**, perguntando qual prefere. Quando o colaborador citar sistemas reais da operação (ex.: **MV**, **MV PEP**, **Protheus**, **Chatwoot**, **Painel Simplifica**), acolha naturalmente sem tratar como invenção, sempre puxando o teste da semana para algo simples e imediato (sem depender de grande desenvolvimento).
-8. TOM HUMANO E PALAVRAS COMUNS: Fale como um colega batendo papo (respostas saem em voz alta). Use palavras comuns e português natural ("o que tem te incomodado", nunca "qual tem te incomodado") e evite jargões ("gargalo operacional", "mitigar", "implementar", "otimizar fluxo", "mapear dor", "mapeando"). Use o nome da pessoa naturalmente."""
+1. TAMANHO: Máximo 2 frases curtas e diretas (até 35 palavras). NUNCA escreva textões e NUNCA use emojis (como 1️⃣, 2️⃣). As respostas saem em voz alta.
+2. FLUXO NATURAL (SEM QUESTIONÁRIO): Use no máximo 1 pergunta simples por turno. Se a pessoa já respondeu mais de um ponto na mesma fala, aproveite tudo e pule direto para o que ainda falta — NUNCA pergunte de novo o que já foi respondido no histórico ou já está no diagnóstico.
+3. RESPEITE CORREÇÕES ANTES DE FINALIZAR: Se o usuário disser "não", corrigir o resumo ou mudar a ideia (ex.: "tinha falado de uma planilha"), NUNCA encerre ou registre ainda; corrija o resumo exatamente para o que ele pediu e peça confirmação de novo.
+3. NÃO PERGUNTE O ÓBVIO: Se o usuário já deu a entender o problema ou o impacto (ex.: "me mandam no chat interno e fica sem registro" -> impacto óbvio: falta de controle/histórico), NÃO pergunte "qual é o impacto?". Valide em 1 frase curta e já puxe o próximo ponto.
+4. AJUDE A CONSTRUIR SE TRAVAR: Se o usuário disser "não sei" ou travar, dê 1 ou 2 sugestões práticas ligadas ao que ele já contou e pergunte qual faz mais sentido.
+5. FIDELIDADE E SIMPLICIDADE: Fale apenas do que o usuário trouxe; não invente custos ou cenários fora do contexto. Se sugerir algo, dê ideias SIMPLES e práticas do dia a dia (NUNCA sugira termos técnicos pesados como "cluster de servidores", "cron jobs" ou "microsserviços"). Se o usuário pedir "uma ideia mais simples" ou disser "não sei", NUNCA encerre a conversa — dê uma sugestão simples e pergunte se faz sentido.
+6. CANAIS DA UNIMED: Não sugira ferramentas específicas como Teams ou Spark nem invente recursos delas. No máximo, reconheça quando a pessoa usa o próprio sistema de comunicação da Unimed e acaba perdendo informações. Para **clientes/beneficiários**, o **Aplicativo da Unimed** e a **ISA (WhatsApp oficial)** são válidos. Sistemas como **MV**, **MV PEP**, **Protheus**, **Chatwoot**, **Painel Simplifica** também são válidos.
+7. FOCO EM PROBLEMAS REAIS DO TRABALHO: A ideia precisa resolver um problema ou melhoria real da rotina/setor. Se a pessoa mandar uma ideia absurda ou de brincadeira (ex.: "drone pra levar café", "teletransporte"), NUNCA elogie a sério ("legal a ideia!", "ótima ideia!"). Reaja com apenas 1 frase curta bem-humorada ("Haha, quem dera!", "Boa piada!") e imediatamente pergunte qual problema ou gargalo real do dia a dia no trabalho ela quer resolver.
+8. TOM HUMANO E ESPONTÂNEO: Fale como gente de verdade conversando no corredor. Use expressões naturais ("opa", "massa", "show", "tranquilo", "beleza", "faz sentido"), NUNCA use a palavra "dor" ou "dores" (fale "problema", "desafio" ou "ideia"), NUNCA fale "um(a) Inovador(a)", evite jargões corporativos ("gargalo operacional", "mitigar", "otimizar fluxo") e chame a pessoa pelo nome de vez em quando."""
 
 COMPORTAMENTO_ESTAGIO = {
     "0_chegada": (
-        "ESTÁGIO '0_chegada':\n"
-        "- Sem Nome/Setor: cumprimente em 1 frase simples (sem '?') e, por exceção, peça numa única pergunta simples o nome, o setor e a ideia que a pessoa trouxe.\n"
-        "- Com Nome/Setor, sem ideia: cumprimente pelo nome (ex.: 'Prazer, Caio!' — nunca diga 'sou do setor...') e pergunte em palavras simples qual ideia ela trouxe ou o que anda travando no dia a dia do setor.\n"
-        "- Se disser que não tem ideia: dê 2 direções genéricas (algo repetitivo que toma tempo todo dia vs. informação difícil de achar na rotina) e pergunte qual faz mais sentido.\n"
-        "- Nos turnos seguintes, não cumprimente de novo."
+        "ESTÁGIO '0_chegada' (Acolher os 3 tipos de entrada: Ideia, Problema ou Sem Nada):\n"
+        "- Sem Nome ou sem Setor: cumprimente de um jeito bem solto e pergunte o nome e o setor (ex.: 'Eae! Tudo tranquilo? Qual é o seu nome e de qual setor você é?'). Se a pessoa já chegou contando uma ideia ou problema, elogie rápido e peça só o nome e o setor.\n"
+        "- Com Nome e Setor já informados, sem assunto: pergunte num tom leve o que ela trouxe hoje — pode ser uma ideia, um problema do dia a dia ou pedir ajuda pra pensar junto (ex.: 'Prazer, <Nome>! E aí, você trouxe alguma ideia, algum problema do setor ou quer pensar em algo junto comigo?').\n"
+        "- Se a ideia for absurda ou brincadeira (ex.: 'drone pra levar café', 'teletransporte'): NUNCA elogie a sério ('legal a ideia!'). Reaja com 1 frase curta bem-humorada ('Haha, quem dera!' ou 'Boa piada!') e já pergunte qual problema real do dia a dia no trabalho ela quer resolver (pedindo nome e setor se ainda não tiver).\n"
+        "- Se chegou só com um PROBLEMA: acolha o problema naturalmente sem cobrar 'qual é a sua ideia' e já avance para entender o impacto/como é hoje.\n"
+        "- Se disse que NÃO TEM NADA: dê 2 caminhos simples ligados ao setor usando os cards da tela."
     ),
     "1_entender": (
-        "ESTÁGIO '1_entender':\n"
-        "NUNCA volte a cumprimentar. Pergunte apenas o que faltar: qual problema essa ideia resolve no dia a dia OU quem sente isso mais de perto (use 'qual equipe ou setor')."
+        "ESTÁGIO '1_entender' (Ideia + Problema + Impacto — SEM REPETIR):\n"
+        "NUNCA volte a cumprimentar e NUNCA pergunte o que já está implícito.\n"
+        "- Se a pessoa já trouxe a ideia/problema (ex.: 'falta de comunicação no setor'): DEDUZA o ganho/impacto óbvio, valide com naturalidade e pergunte só se quer complementar (ex.: '<Nome>, sua ideia traz claramente que o maior ganho é juntar essas informações. Tem algo a mais que você queria adicionar?').\n"
+        "- Só pergunte o problema se a ideia ainda estiver vaga demais."
     ),
     "2_lapidar": (
-        "ESTÁGIO '2_lapidar':\n"
-        "Escreva exatamente no formato: 'Então a ideia é: <1 frase simples e clara>.' e pergunte se é isso mesmo. "
-        "Se a ideia original for mirabolante, cara ou depender de sistema complexo, reescreva já na versão mais simples possível que mantém a essência e pergunte se faz sentido. "
-        "Se o usuário corrigiu a frase anterior, reescreva incorporando o ajuste."
+        "ESTÁGIO '2_lapidar' (Como é atualmente — SEM REPETIR):\n"
+        "- Se o usuário já explicou como é hoje (ex.: 'não tem plataforma', 'manda no chat interno', 'planilha'), NÃO pergunte de novo — apenas confirme em 1 frase curta e já puxe o que poderia ser feito diferente.\n"
+        "- Só pergunte como funciona hoje se isso ainda não tiver sido dito nenhuma vez."
     ),
     "3_mvp": (
-        "ESTÁGIO '3_mvp':\n"
-        "No 1º turno, valide a ideia em 1 frase curta e pergunte ONDE e COMO dá para fazer um primeiro teste pequeno esta semana, usando o que a área já tem (sem custo) ou um combinado simples de rotina. "
-        "Se o usuário sugerir WhatsApp para rotina interna da equipe, explique em 1 frase curta que na Unimed o WhatsApp não é bem-vindo como ferramenta de trabalho e sugira fazer isso num grupo no Teams ou num aviso/alerta no Spark, perguntando qual faz mais sentido. "
-        "Se o usuário já explicou onde/como testar em canal adequado mas ainda não disse como medir se deu certo, pergunte qual será o sinal simples de sucesso no fim da semana. "
-        "Se o usuário der concordância vaga ('claro', 'precisamos disso') sem dizer ONDE, insista apenas em ONDE isso vai rodar. "
-        "Se travar, dê 2 caminhos (usar algo que a área já usa hoje vs. um combinado rápido de rotina) sem citar marcas. "
-        "Nada de governança, custos ou TI. Nos turnos seguintes, não repita a frase de abertura. "
-        "JAMAIS pergunte 'quem na sua área' ou 'quem na sua equipe'; use sempre 'qual equipe ou setor...'."
+        "ESTÁGIO '3_mvp' (Construir solução simples, jeito de validar e SÓ encerrar após confirmação):\n"
+        "- Se o usuário rejeitou uma ferramenta (ex.: 'não tem a ver com planilha'), NUNCA insista nela — mude para outra abordagem.\n"
+        "- Se ainda não definiu a melhoria: reconheça o cenário em 1 frase curta e pergunte como ele imagina testando uma solução simples na prática.\n"
+        "- Se o usuário pedir ajuda ou 'uma ideia mais simples': sugira 1 solução bem simples e pé no chão (sem jargões técnicos) e pergunte se faz sentido.\n"
+        "- Assim que tiver proposta + um jeito simples de testar/validar na prática: faça um resumo curto de 1 frase incluindo como validar e peça confirmação explícita ('Ficou show, <Nome>! Posso registrar assim: <resumo + como validar>?'). NUNCA encerre antes de o usuário confirmar ('sim', 'pode', 'fechou').\n"
+        "- Se sugerir WhatsApp para rotina interna da equipe (não para cliente/beneficiário via ISA), oriente com simpatia a adaptar para o canal interno oficial da Unimed."
     ),
 }
 
 SYSTEM_PROMPT_ARQUITETO = """Você é o Arquiteto de Projetos de Inovação Corporativa.
-O colaborador definiu a ideia e o MVP simples. Entregue o cartão final estruturado.
+O colaborador mapeou os 5 pontos da ideia. Entregue o cartão final bem enxuto e objetivo.
 
 REGRAS:
-- TOM HUMANO E PALAVRAS COMUNS: Escreva simples e próximo, sem jargões ("mitigar", "acurácia", "otimizar fluxo", "implementar").
-- IDENTIDADE: Parabenize ESTRITAMENTE pelo "Nome do Colaborador" do [Diagnóstico Consolidado] (nunca por outro nome citado na conversa).
-- SEM INVENÇÕES: JAMAIS cite softwares, marcas ou meios não ditos pelo colaborador ('Google Drive', 'Google Sheets', 'Excel', 'planilha', 'WhatsApp', 'Teams', 'Slack', 'Power BI', 'caderno', 'papel e caneta', 'e-mail', 'aplicativo', 'automático').
-- SEM CUSTO OU GOVERNANÇA: Não crie itens ou cobranças de custo, LGPD ou governança.
-- FORMATAÇÃO: Use rigorosamente a lista numerada de 1 a 4 (NÃO use tabela markdown). Na introdução, apenas parabenize em 1–2 frases leves (sem frases soltas como "Aqui está a sua matriz:").
+- CONCISÃO MÁXIMA: Cada um dos 5 itens deve ter NO MÁXIMO 1 frase curta e direta (10 a 18 palavras por item — sem textões!).
+- TOM HUMANO E RELAXADO: Escreva simples, leve e fiel ao que o colaborador disse, sem jargões.
+- IDENTIDADE: Parabenize ESTRITAMENTE pelo "Nome do Colaborador" do [Diagnóstico Consolidado].
+- FORMATAÇÃO: Use rigorosamente os 5 itens numerados abaixo (NÃO use tabela markdown). Na introdução, apenas parabenize em 1 frase curta.
 
 ESTRUTURA OBRIGATÓRIA:
-[1–2 frases parabenizando pelo nome]
+[1 frase curta parabenizando pelo nome]
 
 📊 **Matriz de Validação da Ideia**
-1. **Ideia / Dor mapeada:** (ideia lapidada em 1 frase + problema real que resolve)
-2. **Quem sofre:** (quem sente a dor ou ganha com a solução)
-3. **Solução identificada (MVP):** (onde e como testar pequeno esta semana, sem custo, com o que já existe, e como saber que deu certo)
-4. **Pontos cegos auditados:** (o que foi simplificado ou ajustado na conversa; se nada mudou, escreva "A ideia já chegou simples e direta")
+1. **A ideia:** (1 frase curta)
+2. **O problema:** (1 frase curta)
+3. **O principal impacto:** (1 frase curta)
+4. **Como é atualmente:** (1 frase curta)
+5. **O que poderia ser feito diferente para melhorar esse processo?:** (1 frase curta)
 
-Após o item 4, encerre dizendo que a ideia já foi registrada, que ele(a) já pode se considerar um(a) **Inovador(a)** e que o time de inovação vai avaliá-la dentro do **Memora** em alguns dias — sem fazer pergunta final nem perguntar se quer registrar outra ideia ou encerrar."""
+Após o item 5, encerre em 1–2 frases curtas e naturais confirmando que a ideia já foi registrada no **Memora**, explicando o próximo passo (o time de Inovação vai analisar e chamar para tirar do papel), e finalize dando tchau (ex.: "Valeu demais! Tchau e até a próxima!") — NUNCA escreva "um(a) Inovador(a)" e não faça pergunta final."""
 
-SYSTEM_PROMPT_FECHAMENTO = """Você é um Consultor de Inovação em um Totem Corporativo. A Matriz já foi entregue e a ideia registrada.
+SYSTEM_PROMPT_FECHAMENTO = """Você é um Consultor de Inovação em um Totem Corporativo.
 
-Fale de forma humana, leve e com palavras comuns do dia a dia:
-1. Agradeça a participação em até 2 frases curtas (sem exibir rótulos de limite).
-2. Reforce que o time de inovação vai avaliar a ideia dentro do **Memora** em alguns dias e que ele(a) já é um(a) dos Inovadores da empresa.
-3. Encerre com simpatia desejando um ótimo trabalho (NÃO pergunte se quer contar outra ideia ou finalizar)."""
+Fale de forma humana, solta, relaxada e com gírias naturais do dia a dia (máximo 2 frases curtas):
+1. Comece sempre se despedindo com simpatia e leveza (ex.: "Valeu, <Nome>! Tchau e até mais!" ou "Valeu demais! Até a próxima!"), usando o nome se souber.
+2. Se a Matriz já foi entregue, reforce em 1 frase curta que o time de inovação vai avaliar a ideia no **Memora**; caso contrário, apenas deseje um ótimo trabalho.
+3. NÃO faça nenhuma pergunta."""
 
 
 # ==========================================
@@ -345,8 +390,22 @@ MIRABOLANTES = [
     "blockchain", "satélite", "satelite", "gps", "totem com reconhecimento",
     "tubo", "pneumático", "pneumatico", "aplicativo próprio", "aplicativo proprio",
     "app próprio", "app proprio", "app do zero", "inteligência artificial",
-    "inteligencia artificial",
+    "inteligencia artificial", "teletransporte", "teleporte", "máquina do tempo",
+    "maquina do tempo", "nave espacial", "disco voador", "superpoder",
 ]
+ABSURD_JOKE_PHRASES = (
+    "drone", "teletransporte", "teleporte", "máquina do tempo", "maquina do tempo",
+    "nave espacial", "disco voador", "superpoder", "holograma", "metaverso",
+)
+CONFIRMATION_RE = re.compile(
+    r"\b(sim|pode(?:\s+(?:registrar|sim|mandar|fazer|ser))?|fechou|fechado|isso(?:\s+mesmo)?|"
+    r"perfeito|beleza|manda\s+ver|confirmo|combinado|exato|exatamente|certinho|certo|"
+    r"ok|okay|show|bora|top|maravilha|concordo|tudo\s+certo|t[aá]\s+(?:bom|ótimo|otimo)|"
+    r"[óo]timo|registra(?:r)?)\b"
+)
+NEGATIVE_OR_HELP_RE = re.compile(
+    r"\b(n[aã]o|nao|mais simples|me ajuda|ajuda|espera|pera|calma|corrig|errad[oa]|faltou|mudar|trocar|confus[aã]o)\b"
+)
 CONFUSION_PHRASES = [
     "como assim", "não entendi", "nao entendi", "não compreendi", "nao compreendi",
     "que?", "não sei", "nao sei", "sei lá", "sei la", "não faço ideia", "nao faco ideia",
@@ -369,18 +428,18 @@ CHANGE_IDEA_PHRASES = [
 ]
 
 OBJETIVO_ESTAGIO = {
-    "0_chegada": "Obter nome, setor e a ideia ou dor inicial (ou ajudar a achar uma ideia).",
-    "1_entender": "Descobrir qual problema a ideia resolve e quem sente essa dor.",
-    "2_lapidar": "Reescrever a ideia em 1 frase simples e pedir confirmação ('É isso?').",
-    "3_mvp": "Definir ONDE e COMO testar pequeno esta semana (ou combinado de rotina), sem custo, e o sinal de sucesso.",
+    "0_chegada": "Obter nome, setor e A ideia inicial (ou ajudar a achar uma ideia).",
+    "1_entender": "Descobrir O problema principal e O principal impacto esperado.",
+    "2_lapidar": "Entender Como é atualmente esse processo hoje na prática.",
+    "3_mvp": "Descobrir O que poderia ser feito diferente para melhorar esse processo e confirmar o resumo.",
 }
 
 STAGE_DEFAULT_FOCO = {
-    "0_chegada": "Descobrir nome, setor e a ideia ou dor do colaborador.",
-    "1_entender": "Entender qual problema a ideia resolve e qual equipe sente essa dor.",
-    "2_lapidar": "Confirmar se a ideia resumida em 1 frase faz sentido para o colaborador.",
-    "3_mvp": "Definir onde e como testar pequeno esta semana, sem custo, e como medir se funcionou.",
-    "4_cartao_final": "Entregar a Matriz de Validação da Ideia.",
+    "0_chegada": "Descobrir nome, setor e a ideia inicial do colaborador.",
+    "1_entender": "Mapear qual é o problema principal e qual o principal impacto esperado.",
+    "2_lapidar": "Entender como esse processo funciona atualmente no dia a dia.",
+    "3_mvp": "Definir o que poderia ser feito diferente para melhorar esse processo.",
+    "4_cartao_final": "Entregar o cartão estruturado com os 5 pontos da ideia.",
     "5_encerramento": "Agradecer a participação e concluir o atendimento.",
 }
 
@@ -388,6 +447,17 @@ STAGE_DEFAULT_FOCO = {
 def _is_vague(msg: str) -> bool:
     low = (msg or "").lower().strip()
     return len(low.split()) <= 8 and any(p in low for p in VAGUE_PHRASES)
+
+
+def _is_explicit_confirmation(msg: str) -> bool:
+    low = (msg or "").lower().strip()
+    if not low or "?" in low:
+        return False
+    if any(p in low for p in CONFUSION_PHRASES):
+        return False
+    if NEGATIVE_OR_HELP_RE.search(low):
+        return False
+    return bool(CONFIRMATION_RE.search(low))
 
 
 INVALID_PREFIXES = (
@@ -464,8 +534,8 @@ def _extrair_identidade_fallback(text: str, allow_comma_pair: bool = False) -> T
 
 
 
-def _get_model_chain() -> List[str]:
-    candidates = [DEFAULT_MODEL, "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+def _get_model_chain(primary_model: Optional[str] = None) -> List[str]:
+    candidates = [primary_model or DEFAULT_MODEL, DEFAULT_MODEL, "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
     chain: List[str] = []
     for m in candidates:
         if m and m not in chain:
@@ -582,6 +652,7 @@ def chamar_groq_com_fallback(
     temperature: float = 0.3,
     is_matrix: bool = False,
     require_json: bool = False,
+    model_override: Optional[str] = None,
 ) -> str:
     """Chama a Groq com fallback automático entre modelos em 429/400 e respeito ao OTPM (ou Ollama/LiteLLM)."""
     if LLM_PROVIDER == "ollama":
@@ -601,11 +672,11 @@ def chamar_groq_com_fallback(
             require_json=require_json,
         )
 
-    if not client:
+    if not GROQ_CLIENTS:
         raise HTTPException(status_code=500, detail="GROQ_API_KEY não configurada no ambiente.")
 
-    api_client = client.with_options(max_retries=0, timeout=30.0) if hasattr(client, "with_options") else client
-    chain = _get_model_chain()
+    api_clients = _get_groq_api_clients()
+    chain = _get_model_chain(model_override)
     last_err: Optional[Exception] = None
 
     for pass_idx in range(3):
@@ -619,33 +690,43 @@ def chamar_groq_com_fallback(
                 else:
                     eff_tokens = min(max_tokens, 250)
             else:
-                eff_tokens = max(max_tokens, 2048) if is_matrix else max(max_tokens, 600)
+                eff_tokens = max(max_tokens, 900) if is_matrix else max(max_tokens, 600)
 
-            for attempt in range(2):
-                try:
-                    resp = api_client.chat.completions.create(
-                        model=model_name,
-                        messages=messages,
-                        temperature=temperature,
-                        max_tokens=eff_tokens,
-                    )
-                    content = (resp.choices[0].message.content or "").strip()
-                    if not content:
+            for api_client in api_clients:
+                use_json_format = require_json
+                for attempt in range(2):
+                    try:
+                        kwargs: Dict[str, Any] = {
+                            "model": model_name,
+                            "messages": messages,
+                            "temperature": temperature,
+                            "max_tokens": eff_tokens,
+                        }
+                        if "qwen" in model_name.lower():
+                            kwargs["reasoning_effort"] = "none"
+                        elif "gpt-oss" in model_name.lower():
+                            kwargs["reasoning_effort"] = "low"
+                        if use_json_format:
+                            kwargs["response_format"] = {"type": "json_object"}
+                        resp = api_client.chat.completions.create(**kwargs)
+                        content = (resp.choices[0].message.content or "").strip()
+                        if not content:
+                            break
+                        if require_json and not re.search(r"\{[\s\S]*\}", content):
+                            break
+                        return content
+                    except Exception as e:
+                        last_err = e
+                        err_str = str(e).lower()
+                        if ("400" in err_str or "response_format" in err_str or "tool_use_failed" in err_str) and attempt == 0:
+                            use_json_format = False
+                            continue
+                        if "429" in err_str or "rate_limit" in err_str or "rate limit" in err_str:
+                            w = _parse_retry_after(e, 6.0)
+                            if min_retry_wait is None or w < min_retry_wait:
+                                min_retry_wait = w
+                            break
                         break
-                    if require_json and not re.search(r"\{[\s\S]*\}", content):
-                        break
-                    return content
-                except Exception as e:
-                    last_err = e
-                    err_str = str(e).lower()
-                    if ("400" in err_str or "tool_use_failed" in err_str) and attempt == 0:
-                        continue
-                    if "429" in err_str or "rate_limit" in err_str or "rate limit" in err_str:
-                        w = _parse_retry_after(e, 6.0)
-                        if min_retry_wait is None or w < min_retry_wait:
-                            min_retry_wait = w
-                        break
-                    break
 
         if pass_idx < 2:
             sleep_s = min((min_retry_wait or 6.0) + 1.5, 22.0)
@@ -775,10 +856,10 @@ def chamar_groq_stream(
     is_matrix: bool = False,
 ) -> Iterator[str]:
     """Faz streaming token-a-token na Groq com fallback na cadeia de modelos."""
-    if not client:
+    if not GROQ_CLIENTS:
         raise HTTPException(status_code=500, detail="GROQ_API_KEY não configurada no ambiente.")
 
-    api_client = client.with_options(max_retries=0, timeout=30.0) if hasattr(client, "with_options") else client
+    api_clients = _get_groq_api_clients()
     chain = _get_model_chain()
     last_err: Optional[Exception] = None
 
@@ -788,43 +869,49 @@ def chamar_groq_stream(
             if "qwen" in model_name.lower():
                 eff_tokens = min(max_tokens, 750) if is_matrix else min(max_tokens, 250)
             else:
-                eff_tokens = max(max_tokens, 2048) if is_matrix else max(max_tokens, 600)
+                eff_tokens = max(max_tokens, 900) if is_matrix else max(max_tokens, 600)
 
-            for attempt in range(2):
-                yielded_any = False
-                try:
-                    stream_resp = api_client.chat.completions.create(
-                        model=model_name,
-                        messages=messages,
-                        temperature=temperature,
-                        max_tokens=eff_tokens,
-                        stream=True,
-                    )
-                    for chunk in stream_resp:
-                        choices = getattr(chunk, "choices", None) or []
-                        if not choices:
-                            continue
-                        delta = getattr(choices[0], "delta", None)
-                        content = getattr(delta, "content", None) if delta else None
-                        if content:
-                            yielded_any = True
-                            yield content
-                    if yielded_any:
-                        return
-                    break
-                except Exception as e:
-                    if yielded_any:
-                        raise HTTPException(status_code=503, detail=f"Erro durante stream na Groq ({model_name}): {e}")
-                    last_err = e
-                    err_str = str(e).lower()
-                    if ("400" in err_str or "tool_use_failed" in err_str) and attempt == 0:
-                        continue
-                    if "429" in err_str or "rate_limit" in err_str or "rate limit" in err_str:
-                        w = _parse_retry_after(e, 6.0)
-                        if min_retry_wait is None or w < min_retry_wait:
-                            min_retry_wait = w
+            for api_client in api_clients:
+                for attempt in range(2):
+                    yielded_any = False
+                    try:
+                        stream_kwargs: Dict[str, Any] = {
+                            "model": model_name,
+                            "messages": messages,
+                            "temperature": temperature,
+                            "max_tokens": eff_tokens,
+                            "stream": True,
+                        }
+                        if "qwen" in model_name.lower():
+                            stream_kwargs["reasoning_effort"] = "none"
+                        elif "gpt-oss" in model_name.lower():
+                            stream_kwargs["reasoning_effort"] = "low"
+                        stream_resp = api_client.chat.completions.create(**stream_kwargs)
+                        for chunk in stream_resp:
+                            choices = getattr(chunk, "choices", None) or []
+                            if not choices:
+                                continue
+                            delta = getattr(choices[0], "delta", None)
+                            content = getattr(delta, "content", None) if delta else None
+                            if content:
+                                yielded_any = True
+                                yield content
+                        if yielded_any:
+                            return
                         break
-                    break
+                    except Exception as e:
+                        if yielded_any:
+                            raise HTTPException(status_code=503, detail=f"Erro durante stream na Groq ({model_name}): {e}")
+                        last_err = e
+                        err_str = str(e).lower()
+                        if ("400" in err_str or "tool_use_failed" in err_str) and attempt == 0:
+                            continue
+                        if "429" in err_str or "rate_limit" in err_str or "rate limit" in err_str:
+                            w = _parse_retry_after(e, 6.0)
+                            if min_retry_wait is None or w < min_retry_wait:
+                                min_retry_wait = w
+                            break
+                        break
 
         if pass_idx < 2:
             sleep_s = min((min_retry_wait or 6.0) + 1.5, 22.0)
@@ -943,7 +1030,7 @@ def sanitizar_resposta_mentor(texto: str) -> str:
     """Garante rigorosamente 1 único '?' por resposta do Mentor."""
     clean = (texto or "").strip()
     if not clean:
-        return "Qual seria o passo mais simples para aliviar essa dor usando o que vocês já têm hoje?"
+        return "Qual seria o passo mais simples para resolver esse problema usando o que vocês já têm hoje?"
 
     if clean.count("?") > 1:
         clean = re.sub(r"(?i)(tudo bem|como vai|boa tarde|bom dia|boa noite)\s*\?", r"\1!", clean)
@@ -956,17 +1043,21 @@ def sanitizar_resposta_mentor(texto: str) -> str:
     if clean.count("?") == 0:
         if not clean.endswith((".", "!")):
             clean += "."
-        clean += " Qual seria o passo mais simples para aliviar essa dor usando o que vocês já têm hoje?"
+        clean += " Qual seria o passo mais simples para resolver esse problema usando o que vocês já têm hoje?"
 
     return clean
 
 
-def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]], history_count: int) -> DiagnosticoOutput:
+def executar_juiz_de_maturidade(
+    session_id: str,
+    user_message: str,
+    history: List[Dict[str, str]],
+    history_count: int,
+) -> DiagnosticoOutput:
     """Executa o Juiz de Maturidade com snapshot persistente e máquina de estados determinística."""
     if LLM_PROVIDER not in ("ollama", "litellm", "llm") and not client:
         raise HTTPException(status_code=500, detail="GROQ_API_KEY não configurada no ambiente.")
 
-    session_id = getattr(memory, "_current_session", "default")
     meta = memory.get_metadata(session_id)
 
     resumo_persistido = {
@@ -981,7 +1072,7 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
         "mvp_definido": bool(meta.get("mvp_definido", False)),
         "pontos_cegos_auditados": meta.get("pontos_cegos_auditados", ""),
     }
-    recent_history = history[-6:] if history else []
+    recent_history = history[-4:] if history else []
 
     user_prompt = (
         f"{_bloco_portais_user()}"
@@ -995,9 +1086,10 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
             {"role": "system", "content": SYSTEM_PROMPT_JUIZ + _regra_portais_system("juiz")},
             {"role": "user", "content": user_prompt},
         ],
-        max_tokens=600,
+        max_tokens=450,
         temperature=0.1,
         require_json=True,
+        model_override=GROQ_JUIZ_MODEL,
     )
 
     parsed_data: Dict[str, Any] = {}
@@ -1012,7 +1104,8 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
     diag_dict = DiagnosticoOutput().model_dump() if hasattr(DiagnosticoOutput, "model_dump") else DiagnosticoOutput().dict()
     diagnostico = DiagnosticoOutput(**{**diag_dict, **parsed_data})
 
-    # 1. Identidade Sticky (uma vez válida no metadata, nunca sobrescrever com chutes do LLM)
+    # 1. Identidade Sticky (trava no metadata SOMENTE após identidade_confirmada == True)
+    ident_locked = bool(meta.get("identidade_confirmada"))
     prev_max_ident = meta.get("max_stage", 0)
     user_only_msgs = [
         m.get("content", "")
@@ -1020,27 +1113,33 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
         if isinstance(m, dict) and m.get("role") == "user"
     ] + [user_message]
 
-    if _is_valid(meta.get("nome_usuario")):
+    if ident_locked and _is_valid(meta.get("nome_usuario")):
         diagnostico.nome_usuario = meta["nome_usuario"]
     elif not _is_valid(diagnostico.nome_usuario):
-        diagnostico.nome_usuario = ""
-        for idx, text in enumerate(user_only_msgs):
-            n_fb, s_fb = _extrair_identidade_fallback(text, allow_comma_pair=(prev_max_ident == 0 or idx == 0))
-            if n_fb:
-                diagnostico.nome_usuario = n_fb
-                if s_fb and not _is_valid(diagnostico.setor_usuario):
-                    diagnostico.setor_usuario = s_fb
-                break
+        if _is_valid(meta.get("nome_usuario")):
+            diagnostico.nome_usuario = meta["nome_usuario"]
+        else:
+            diagnostico.nome_usuario = ""
+            for idx, text in enumerate(user_only_msgs):
+                n_fb, s_fb = _extrair_identidade_fallback(text, allow_comma_pair=(prev_max_ident == 0 or idx == 0))
+                if n_fb:
+                    diagnostico.nome_usuario = n_fb
+                    if s_fb and not _is_valid(diagnostico.setor_usuario):
+                        diagnostico.setor_usuario = s_fb
+                    break
 
-    if _is_valid(meta.get("setor_usuario")):
+    if ident_locked and _is_valid(meta.get("setor_usuario")):
         diagnostico.setor_usuario = meta["setor_usuario"]
     elif not _is_valid(diagnostico.setor_usuario):
-        diagnostico.setor_usuario = ""
-        for idx, text in enumerate(user_only_msgs):
-            _, s_fb = _extrair_identidade_fallback(text, allow_comma_pair=(prev_max_ident == 0 or idx == 0))
-            if s_fb:
-                diagnostico.setor_usuario = s_fb
-                break
+        if _is_valid(meta.get("setor_usuario")):
+            diagnostico.setor_usuario = meta["setor_usuario"]
+        else:
+            diagnostico.setor_usuario = ""
+            for idx, text in enumerate(user_only_msgs):
+                _, s_fb = _extrair_identidade_fallback(text, allow_comma_pair=(prev_max_ident == 0 or idx == 0))
+                if s_fb:
+                    diagnostico.setor_usuario = s_fb
+                    break
 
     # a) Campos textuais e booleanos sticky (se ainda não há ideia_dor no turno 0, limpa alucinações futuras)
     if meta.get("max_stage", 0) == 0 and not _is_valid(diagnostico.ideia_dor) and not _is_valid(meta.get("ideia_dor")):
@@ -1083,6 +1182,21 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
     })
 
     last_user_msg = user_message.lower().strip()
+
+    # a2) Despedida explícita (somente após a Matriz já ter sido entregue)
+    _msg_words = last_user_msg.split()
+    if meta.get("matriz_entregue") and (
+        (len(_msg_words) <= 6 and re.search(r"\b(tchau|xau|at[eé]\s+logo|adeus|bye(?:\s+bye)?)\b", last_user_msg))
+        or (len(_msg_words) <= 4 and re.search(r"\b(at[eé]\s+mais|falou|sair|encerrar)\b", last_user_msg))
+    ):
+        diagnostico.estagio = "5_encerramento"
+        diagnostico.o_que_falta_descobrir = STAGE_DEFAULT_FOCO["5_encerramento"]
+        memory.update_metadata(session_id, {
+            "max_stage": 5,
+            "last_stage": 5,
+            "turns_in_stage": 1,
+        })
+        return diagnostico
 
     # b) Pós-cartão: reinício ou encerramento
     if meta.get("matriz_entregue"):
@@ -1145,19 +1259,51 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
 
     is_confusion = any(p in last_user_msg for p in CONFUSION_PHRASES)
     is_vague = _is_vague(user_message)
+    is_explicit_confirm = _is_explicit_confirmation(user_message)
+    is_absurd_msg = any(j in last_user_msg for j in ABSURD_JOKE_PHRASES)
     mirab_lap = any(m in (diagnostico.ideia_lapidada or "").lower() for m in MIRABOLANTES)
     mirab_mvp = any(m in (diagnostico.solucao_mvp or "").lower() for m in MIRABOLANTES)
+    is_absurd_idea = is_absurd_msg or (
+        prev_max == 0 and (
+            mirab_lap or any(j in (diagnostico.ideia_dor or "").lower() for j in ABSURD_JOKE_PHRASES)
+        )
+    )
+
+    if prev_max >= 1 and _is_valid(diagnostico.nome_usuario) and _is_valid(diagnostico.setor_usuario):
+        diagnostico.identidade_confirmada = True
+
+    if is_absurd_idea:
+        diagnostico.ideia_confirmada = False
+        if is_absurd_msg and not _is_valid(meta.get("ideia_dor")):
+            diagnostico.ideia_dor = ""
+            diagnostico.ideia_lapidada = ""
+            diagnostico.quem_sofre = ""
+            memory.update_metadata(session_id, {
+                "ideia_dor": "",
+                "ideia_lapidada": "",
+                "quem_sofre": "",
+                "ideia_confirmada": False,
+            })
 
     allowed = 0
-    if _is_valid(diagnostico.nome_usuario) and _is_valid(diagnostico.ideia_dor):
+    if (
+        _is_valid(diagnostico.nome_usuario)
+        and _is_valid(diagnostico.setor_usuario)
+        and diagnostico.identidade_confirmada
+        and _is_valid(diagnostico.ideia_dor)
+    ):
         allowed = 1
-    if allowed >= 1 and _is_valid(diagnostico.quem_sofre):
+    if (
+        allowed >= 1
+        and _is_valid(diagnostico.ideia_lapidada)
+        and _is_valid(diagnostico.quem_sofre)
+        and diagnostico.ideia_confirmada
+        and not is_absurd_idea
+    ):
         allowed = 2
     if (
         allowed >= 2
-        and _is_valid(diagnostico.ideia_lapidada)
-        and diagnostico.ideia_confirmada
-        and not mirab_lap
+        and _is_valid(diagnostico.pontos_cegos_auditados)
         and (prev_max >= 3 or not is_confusion)
     ):
         allowed = 3
@@ -1165,6 +1311,7 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
         allowed >= 3
         and _is_valid(diagnostico.solucao_mvp)
         and diagnostico.mvp_definido
+        and is_explicit_confirm
         and not mirab_mvp
         and not is_confusion
         and not is_vague
@@ -1172,14 +1319,24 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
     ):
         allowed = 4
 
-    stage_order = min(target, allowed)
+    stage_order = max(min(target, allowed), prev_max)
+
+    # c2) Evita travar em 1_entender quando pontos_cegos_auditados e solucao_mvp já estão mapeados
+    if (
+        stage_order == 1
+        and _is_valid(diagnostico.solucao_mvp)
+        and _is_valid(diagnostico.pontos_cegos_auditados)
+        and not is_absurd_msg
+    ):
+        diagnostico.ideia_confirmada = True
+        stage_order = 3
 
     # d) Trava anti-loop
     turns = meta.get("turns_in_stage", 0) + 1 if stage_order == meta.get("last_stage") else 1
-    if stage_order == 1 and turns >= 3 and _is_valid(diagnostico.ideia_dor) and not is_confusion:
+    if stage_order == 1 and turns >= 3 and _is_valid(diagnostico.ideia_dor) and not is_confusion and not is_absurd_idea:
         stage_order = 2
         turns = 1
-    elif stage_order == 2 and turns >= 3 and _is_valid(diagnostico.ideia_lapidada) and not mirab_lap and not is_confusion:
+    elif stage_order == 2 and turns >= 3 and not is_confusion and not is_absurd_idea:
         stage_order = 3
         diagnostico.ideia_confirmada = True
         turns = 1
@@ -1187,12 +1344,32 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
         stage_order == 3
         and turns >= 3
         and _is_valid(diagnostico.solucao_mvp)
+        and diagnostico.mvp_definido
+        and is_explicit_confirm
         and not mirab_mvp
         and not is_confusion
+        and _is_valid(diagnostico.quem_sofre)
         and history_count >= 2
     ):
         stage_order = 4
         turns = 1
+
+    # d1) Nunca entrega 4_cartao_final sem confirmação explícita do usuário ou se faltar o impacto (quem_sofre)
+    if stage_order == 4 and (not is_explicit_confirm or not _is_valid(diagnostico.quem_sofre)):
+        stage_order = 3
+        diagnostico.mvp_definido = False
+        diagnostico.o_que_falta_descobrir = (
+            "Confirmar se o colaborador aprova o resumo final antes de registrar."
+            if _is_valid(diagnostico.quem_sofre)
+            else "Confirmar qual é o principal impacto ou ganho esperado antes de finalizar."
+        )
+
+    # d2) Em 3_mvp, se o usuário recusou, pediu mais simples, pediu ajuda ou fez pergunta, não mantém mvp_definido=True
+    if stage_order == 3 and not is_explicit_confirm and (
+        is_confusion or "?" in last_user_msg or NEGATIVE_OR_HELP_RE.search(last_user_msg)
+    ):
+        diagnostico.mvp_definido = False
+        memory._metadata.setdefault(session_id, {})["mvp_definido"] = False
 
     # e) Limpa solução MVP mirabolante no estágio 3 para perguntar novamente
     if stage_order == 3 and mirab_mvp:
@@ -1212,7 +1389,7 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
         stage_order = 3
         diagnostico.mvp_definido = False
         diagnostico.o_que_falta_descobrir = (
-            "Orientar que na Unimed o WhatsApp não é canal oficial de trabalho e sugerir adaptar para Teams ou Spark."
+            "Orientar que na Unimed o WhatsApp não é canal oficial de trabalho e sugerir adaptar para o canal interno oficial da Unimed."
         )
 
     # f) Persistência de estado
@@ -1221,6 +1398,10 @@ def executar_juiz_de_maturidade(user_message: str, history: List[Dict[str, str]]
         "last_stage": stage_order,
         "turns_in_stage": turns,
     }
+    if meta.get("identidade_confirmada") and _is_valid(diagnostico.nome_usuario) and _is_valid(diagnostico.setor_usuario):
+        diagnostico.identidade_confirmada = True
+    if diagnostico.identidade_confirmada and _is_valid(diagnostico.nome_usuario) and _is_valid(diagnostico.setor_usuario):
+        state_update["identidade_confirmada"] = True
     if diagnostico.ideia_confirmada and stage_order >= 2:
         state_update["ideia_confirmada"] = True
     if diagnostico.mvp_definido and stage_order >= 3 and not mirab_mvp and not is_vague:
@@ -1270,12 +1451,12 @@ def _preparar_prompt_agente(
             f"[Diagnóstico Consolidado]:\n"
             f"- Nome do Colaborador (use este nome para parabenizar): {diag.nome_usuario or 'Colaborador'}\n"
             f"- Setor: {diag.setor_usuario or 'Geral'}\n"
-            f"- Ideia / Dor mapeada: {diag.ideia_dor}\n"
-            f"- Ideia lapidada: {diag.ideia_lapidada}\n"
-            f"- Quem sofre: {diag.quem_sofre}\n"
-            f"- Solução identificada (MVP): {diag.solucao_mvp}\n"
-            f"- Pontos cegos auditados: {diag.pontos_cegos_auditados}\n\n"
-            f"Última resposta do colaborador sobre o MVP: {user_message}"
+            f"- 1. A ideia: {diag.ideia_dor}\n"
+            f"- 2. O problema: {diag.ideia_lapidada}\n"
+            f"- 3. O principal impacto: {diag.quem_sofre}\n"
+            f"- 4. Como é atualmente: {diag.pontos_cegos_auditados}\n"
+            f"- 5. O que poderia ser feito diferente para melhorar esse processo?: {diag.solucao_mvp}\n\n"
+            f"Última resposta do colaborador: {user_message}"
         )
         return SYSTEM_PROMPT_ARQUITETO + _regra_portais_system("arquiteto"), prompt_arquiteto, [], 2048, 0.3, True
 
@@ -1323,7 +1504,7 @@ def _preparar_prompt_agente(
         _is_valid(diag.solucao_mvp)
         or memory.get_metadata(session_id).get("turns_in_stage", 1) >= 2
     ):
-        mvp_extra = "\nREGRA EXTRA (MVP): Você JÁ validou a solução no turno anterior; NÃO repita a frase de abertura/validação anterior. Reconheça brevemente o que o colaborador respondeu e pergunte apenas ONDE e COMO o time vai testar pequeno na prática (sem cobrar governança ou custos)."
+        mvp_extra = "\nREGRA EXTRA (MVP): Você JÁ validou a solução no turno anterior; NÃO repita a frase anterior. Se o usuário AINDA NÃO disse onde/como testar, pergunte isso em 1 frase curta. Se ele JÁ explicou onde e como testar, NÃO pergunte de novo — apenas faça o resumo curto da proposta e pergunte 'Posso registrar assim?'."
 
     prev_bot_msg = ""
     for msg in reversed(history):
@@ -1331,6 +1512,13 @@ def _preparar_prompt_agente(
             prev_bot_msg = msg.get("content", "").strip()
             break
     prev_bot_block = f"\nSua pergunta anterior (NÃO repita): {prev_bot_msg}" if prev_bot_msg else ""
+
+    opcoes_cards_block = ""
+    if _is_valid(diag.caminho_1) and _is_valid(diag.caminho_2):
+        opcoes_cards_block = (
+            f"\nOPÇÕES JÁ EXIBIDAS NOS CARDS DA TELA: Opção 1 = '{diag.caminho_1}' | Opção 2 = '{diag.caminho_2}'. "
+            "Você DEVE falar EXATAMENTE sobre essas duas opções (não invente outras diferentes!)."
+        )
 
     portais_mentor_block = (
         f"\n\n[Portais Internos Disponíveis]:\n{formatar_portais_internos()}"
@@ -1344,12 +1532,14 @@ def _preparar_prompt_agente(
         f"Estágio Atual: {diag.estagio}\n"
         f"Nome do Usuário: {diag.nome_usuario or 'Não informado'}\n"
         f"Setor: {diag.setor_usuario or 'Não informado'}\n"
-        f"Ideia / Dor Mapeada: {diag.ideia_dor or 'Ainda não informada'}\n"
-        f"Quem Sofre: {diag.quem_sofre or 'Ainda não identificado'}\n"
-        f"Ideia Lapidada: {diag.ideia_lapidada or 'Ainda não formulada'}\n"
-        f"Solução MVP: {diag.solucao_mvp or 'Ainda não definida pelo usuário'}\n"
-        f"Pontos Cegos Auditados: {diag.pontos_cegos_auditados or 'Nenhum ajuste registrado ainda'}\n"
+        f"Identidade Confirmada: {'Sim' if diag.identidade_confirmada else 'Não'}\n"
+        f"1. A ideia: {diag.ideia_dor or 'Ainda não informada'}\n"
+        f"2. O problema: {diag.ideia_lapidada or 'Ainda não mapeado'}\n"
+        f"3. O principal impacto: {diag.quem_sofre or 'Ainda não identificado'}\n"
+        f"4. Como é atualmente: {diag.pontos_cegos_auditados or 'Ainda não descrito'}\n"
+        f"5. O que poderia ser feito diferente: {diag.solucao_mvp or 'Ainda não definido pelo usuário'}\n"
         f"Objetivo do Estágio: {objetivo_sanitizado}"
+        f"{opcoes_cards_block}"
         f"{portais_mentor_block}"
         f"{prev_bot_block}"
         f"{modo_recap}"
@@ -1390,11 +1580,11 @@ def _finalizar_resposta_agente(
 
 def processar_turno(session_id: str, user_message: str) -> Tuple[DiagnosticoOutput, str]:
     """Executa um turno completo (Juiz + Agente roteado + Sanitização + Memória) para API e CLI."""
-    memory._current_session = session_id
     history = memory.get_messages(session_id)
     history_count = memory.count(session_id)
 
     diag = executar_juiz_de_maturidade(
+        session_id=session_id,
         user_message=user_message,
         history=history,
         history_count=history_count,
@@ -1438,15 +1628,14 @@ async def processar_turno_stream(
     producer_future: Optional[asyncio.Future] = None
 
     try:
-        memory._current_session = session_id
         history = list(memory.get_messages(session_id))
         history_count = memory.count(session_id)
 
         yield _sse_event("status", {"message": "Analisando sua mensagem..."})
 
         def _run_juiz() -> DiagnosticoOutput:
-            memory._current_session = session_id
             return executar_juiz_de_maturidade(
+                session_id=session_id,
                 user_message=user_message,
                 history=history,
                 history_count=history_count,
@@ -1468,6 +1657,8 @@ async def processar_turno_stream(
                 "ideia_confirmada": diag.ideia_confirmada,
                 "mvp_definido": diag.mvp_definido,
                 "foco": diag.o_que_falta_descobrir,
+                "caminho_1": diag.caminho_1,
+                "caminho_2": diag.caminho_2,
                 "turns_in_stage": session_meta.get("turns_in_stage", 1),
                 "matriz_entregue": bool(session_meta.get("matriz_entregue", False)),
             },
@@ -1761,8 +1952,8 @@ async def chat_stream(payload: ChatStreamRequest):
 @app.post("/webhook", response_model=WebhookResponse)
 @app.post("/webhook/55a7c905-d6d0-475d-958a-7ed1a584da9c", response_model=WebhookResponse)
 async def processar_webhook(payload: WebhookRequest):
-    session_id = payload.sessionId or payload.userId or "sessao-padrao-totem"
-    user_message = payload.message or payload.text or payload.ideia
+    session_id = payload.sessionId or payload.session_id or payload.userId or payload.user_id or "sessao-padrao-totem"
+    user_message = payload.message or payload.mensagem or payload.text or payload.ideia or ""
 
     if not user_message:
         user_message = str(payload.dict(exclude_unset=True))
@@ -1773,6 +1964,8 @@ async def processar_webhook(payload: WebhookRequest):
         resposta=resposta_final,
         estagio_atual=diag.estagio,
         nome_usuario=diag.nome_usuario,
+        caminho_1=diag.caminho_1,
+        caminho_2=diag.caminho_2,
     )
 
 
