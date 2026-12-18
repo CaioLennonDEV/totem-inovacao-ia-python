@@ -65,7 +65,7 @@ OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip(
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "lfm3:latest")
 LITELLM_BASE_URL = os.getenv("LITELLM_BASE_URL", "http://10.1.3.141:4000").rstrip("/")
 LITELLM_API_KEY = os.getenv("LITELLM_API_KEY", "")
-LITELLM_MODEL = os.getenv("LITELLM_MODEL", "qwen3.5-0.8b-cpu")
+LITELLM_MODEL = os.getenv("LITELLM_MODEL", "gemma4-26b-cpu")
 LITELLM_REASONING_EFFORT = os.getenv("LITELLM_REASONING_EFFORT", "none").strip()
 
 # Configura os clientes Groq (principal + fallbacks) com suporte a proxy / certificados locais
@@ -241,7 +241,8 @@ class ResetRequest(BaseModel):
 # ==========================================
 # 3. PROMPTS DO NOVO FLUXO
 # ==========================================
-SYSTEM_PROMPT_JUIZ = """Você é um Auditor Sênior de Inovação Corporativa. Analise o resumo persistido, o histórico recente e a mensagem atual do usuário.
+SYSTEM_PROMPT_JUIZ = """Você é o Auditor de Inovação da Unimed apoiando a assistente **Lari**. Analise o resumo persistido, o histórico recente e a mensagem atual do usuário.
+Os estágios NÃO são uma fila obrigatória: se o usuário já respondeu algo de um estágio futuro na mesma fala, preencha o campo e pule direto para o que falta.
 
 Retorne EXCLUSIVAMENTE um JSON válido (sem markdown ou texto extra):
 {
@@ -267,84 +268,84 @@ MAPEAMENTO DOS 5 PONTOS DA IDEIA:
 - `quem_sofre` = **O principal impacto** (qual o principal benefício/impacto esperado com a melhoria, ex.: "Melhor experiência para o cliente", "Menos retrabalho").
 - `pontos_cegos_auditados` = **Como é atualmente** (como esse processo funciona hoje na prática).
 - `solucao_mvp` = **O que poderia ser feito diferente para melhorar esse processo?** (proposta concreta de melhoria/solução).
-- `caminho_1` e `caminho_2` = Se o usuário disser "não sei", "não tenho ideia", "me ajuda", travar sem saber responder OU rejeitar as opções anteriores ("não quero isso", "nenhuma das opções"), PREENCHA OBRIGATORIAMENTE `caminho_1` e `caminho_2` com 2 opções curtas e práticas (3 a 6 palavras cada) adaptadas ao setor dele — se ele rejeitou as opções anteriores, NUNCA repita as mesmas, crie 2 opções totalmente diferentes. Caso contrário, deixe ambos vazios `""`.
+- `caminho_1` e `caminho_2` = Se o usuário disser "não sei", "não tenho ideia", "me ajuda", travar OU rejeitar as opções anteriores ("não quero isso", "nenhuma das opções"), PREENCHA `caminho_1` e `caminho_2` com 2 ideias curtas e concretas (3 a 6 palavras cada) **exclusivamente da rotina real do setor informado** (ex.: Comunicação pensa em pauta, campanha, aprovação de peça, intranet, imprensa; TI pensa em chamado, deploy, acesso; RH pensa em onboarding, férias, folha). PROIBIDO usar exemplos genéricos repetidos ou jargões abstratos ("brainstorm", "protótipo rápido", "gargalos criativos"). Se o usuário pedir para explicar/resumir uma opção já dada ("explica a segunda", "resumo da opção 2"), mantenha as opções anteriores em mente e indique em `o_que_falta_descobrir` exatamente qual opção explicar. Se não for caso de sugerir novas opções, deixe ambos vazios `""`.
 
 REGRAS ESTRITAS:
-- PROIBIDO INVENTAR CAMPOS: Preencha SOMENTE o que o colaborador realmente disse ou confirmou. Se o usuário só disse nome/setor, deixe `ideia_dor`, `quem_sofre`, `ideia_lapidada`, `solucao_mvp` e `pontos_cegos_auditados` como `""` e os booleanos de ideia/mvp como `false`. Se ele deu só uma ideia curta (ex.: "Queria fazer um leitor de documentos automático"), preencha APENAS `ideia_dor` e deixe `ideia_lapidada`, `quem_sofre`, `pontos_cegos_auditados` e `solucao_mvp` vazios (`""`) e `ideia_confirmada: false`!
-- Extraia `nome_usuario` e `setor_usuario` até em falas curtas ("Oi, Marcos da recepção" -> "Marcos"/"Recepção"; "Caio, TI" -> "Caio"/"TI"). Se o usuário corrigir o nome ou setor dito anteriormente, sobrescreva com o valor corrigido.
-- `identidade_confirmada`: `true` somente quando `nome_usuario` e `setor_usuario` já estiverem preenchidos E o usuário já tiver confirmado (ou o assistente já tiver perguntado "certo?certinho?belaza?" e o usuário respondeu confirmando ou trazendo a ideia sem corrigir). Enquanto faltar nome, faltar setor ou faltar confirmação, mantenha `identidade_confirmada: false` e `estagio: "0_chegada"`.
-- `ideia_confirmada`: `true` somente quando o assistente já explorou/confirmou **A ideia** e **O problema** com o colaborador e ele concordou ou explicou o problema real. Nunca marque `true` na primeira menção vaga da ideia, nem em ideias absurdas ou de brincadeira (ex.: "drone pra levar café", "teletransporte", "máquina do tempo") — nesses casos mantenha `ideia_confirmada: false` e `estagio: "0_chegada"`.
-- INFERÊNCIA INTELIGENTE (SEM INVENTAR): Só deduza `quem_sofre` (O principal impacto) se o usuário já explicou explicitamente a consequência/problema na mesma fala (ex.: "me mandam no Teams e fica sem registro" -> impacto: "Ter histórico e controle dos atendimentos"). Se ele falou apenas o nome da ideia ("fazer um leitor de documentos"), NÃO invente problema, impacto, processo atual nem solução!
-- `mvp_definido`: `true` somente quando o colaborador já explicou **O que poderia ser feito diferente para melhorar esse processo?** (`solucao_mvp`) e confirmou o resumo final. Se ele acabou de propor a solução e o assistente ainda não resumiu/confirmou, mantenha `mvp_definido: false` e `estagio: "3_mvp"`.
+- INFERÊNCIA ATIVA vs. NÃO INVENTAR: O usuário é leigo e fala de forma informal ou indireta. Interprete a intenção real por trás da fala (ex.: se ele disser "todo dia perco tempo copiando do papel pro sistema", preencha `ideia_dor` e deduza `ideia_lapidada`/`quem_sofre` mesmo sem ele usar a palavra "problema" ou "impacto"). A proibição de inventar vale para **nome, setor e dados factuais** que ele não disse (se só disse nome/setor, deixe os campos da ideia como `""`; se deu só o nome vago de uma ideia como "leitor de documentos", preencha só `ideia_dor` e mantenha `ideia_confirmada: false`).
+- IDENTIDADE: Extraia `nome_usuario` e `setor_usuario` até em falas curtas ("Oi, Marcos da recepção" -> "Marcos"/"Recepção"; "Caio, TI" -> "Caio"/"TI"). Seu nome é **Lari** — NUNCA extraia "Lari" (ou "Lary"/"Totem") como `nome_usuario`. Se o usuário corrigir nome ou setor (ex.: "meu setor é financeiro, troca meu setor"), sobrescreva com o valor corrigido e NÃO trate isso como uma ideia.
+- RESET TOTAL vs. CORREÇÃO DE DETALHE:
+  - *Reset total* (ex.: "reseta a ideia", "apaga a ideia", "muda de ideia", "não quero mais essa"): limpe `ideia_dor`, `ideia_lapidada`, `quem_sofre`, `pontos_cegos_auditados`, `solucao_mvp`, marque `ideia_confirmada: false` e `mvp_definido: false`, e mantenha `nome_usuario`/`setor_usuario` (a menos que ele peça para esquecer também). Sem nova ideia na fala -> `estagio: "0_chegada"`. Com nova ideia na mesma fala -> preencha só `ideia_dor` com a nova ideia e use `estagio: "1_entender"`.
+  - *Correção de detalhe* (ex.: "esquece a página interna", "não é planilha, é sistema"): atualize apenas o campo afetado removendo o detalhe rejeitado, sem zerar `ideia_dor` nem `mvp_definido`.
+- RECLAMAÇÃO / LOOP: Se o usuário disser que você não entendeu ou que está complicando demais (ex.: "você não entendeu", "tá complicando demais"), NÃO avance com suposições antigas — aponte em `o_que_falta_descobrir` que o Mentor deve acolher e fazer uma pergunta simples e diferente (ou oferecer um palpite direto para confirmação).
+- FIDELIDADE NA MATRIZ (`4_cartao_final`): preserve literalmente as palavras da solução que o usuário disse (ex.: se ele disse "tabela de conferência automática", não troque por "planilha centralizada") e não invente como é feito hoje se ele não respondeu.
+- `identidade_confirmada`: `true` somente quando `nome_usuario` e `setor_usuario` já estiverem preenchidos E o usuário já tiver confirmado (ou respondeu trazendo a ideia sem corrigir). Enquanto faltar nome, faltar setor ou faltar confirmação, mantenha `identidade_confirmada: false` e `estagio: "0_chegada"`.
+- `ideia_confirmada`: `true` quando **A ideia** e **O problema** já estiverem claros/confirmados (inclusive via inferência clara da fala). Nunca marque `true` em ideias absurdas ou de brincadeira (ex.: "drone pra levar café", "teletransporte", "máquina do tempo") — nesses casos mantenha `ideia_confirmada: false` e `estagio: "0_chegada"`.
+- `mvp_definido`: `true` somente quando o colaborador já explicou **o quê vai fazer + um lugar/jeito simples de testar** (ex.: "no ambiente de testes", "com 5 notas", "no próximo desligamento", "piloto com uma equipe") E confirmou o resumo final ("sim", "pode registrar", "fechou", "isso mesmo"). Assim que tiver proposta + jeito simples de testar, considere SUFICIENTE para resumir (não peça mais detalhes técnicos) — enquanto o assistente não resumiu ou o usuário ainda não disse "sim"/"pode registrar", mantenha `mvp_definido: false` e `estagio: "3_mvp"`. Após confirmar o resumo, avance para `4_cartao_final`.
 - Nunca sugira ferramentas ou soluções dentro de `o_que_falta_descobrir`.
-- ATALHO GERAL: Se o usuário trouxe vários pontos reais de uma vez (com identidade já confirmada), preencha o que ele disse e avance para o próximo ponto que realmente falta.
 
-CRITÉRIOS DE ESTÁGIO:
+CRITÉRIOS DE ESTÁGIO (não sequenciais — pule o que já foi respondido):
 - '0_chegada': Falta nome, falta setor, falta confirmar nome/setor (`identidade_confirmada: false`) ou ainda não há **A ideia** (`ideia_dor`).
-- '1_entender': Há **A ideia**, mas falta explorar/confirmar como ela funciona (`ideia_confirmada: false`), mapear **O problema** (`ideia_lapidada`) ou **O principal impacto** (`quem_sofre`).
-- '2_lapidar': Ideia, problema e impacto mapeados e confirmados; falta mapear **Como é atualmente** (`pontos_cegos_auditados`).
-- '3_mvp': Falta mapear **O que poderia ser feito diferente para melhorar esse processo?** (`solucao_mvp`) ou confirmar o resumo final antes do cartão (`mvp_definido: true`).
-- '4_cartao_final': Os 5 pontos estão mapeados e confirmados; pronto para entregar o cartão final estruturado.
+- '1_entender': Há **A ideia**, mas falta **O problema** (`ideia_lapidada`) ou **O principal impacto** (`quem_sofre`) — ou `ideia_confirmada: false`.
+- '2_lapidar': Ideia, problema e impacto mapeados; falta **Como é atualmente** (`pontos_cegos_auditados`).
+- '3_mvp': Falta **O que poderia ser feito diferente** (`solucao_mvp`) ou falta confirmar o resumo final antes do cartão (`mvp_definido: false`).
+- '4_cartao_final': Os 5 pontos estão mapeados e o usuário confirmou o resumo; pronto para entregar o cartão final.
 - '5_encerramento': O cartão já foi entregue ou o usuário se despediu."""
 
-SYSTEM_PROMPT_MENTOR = """Você é um colega gente boa da equipe de Inovação da Unimed, batendo um papo leve e ao vivo com o colaborador.
+SYSTEM_PROMPT_MENTOR = """Você é a **Lari**, colega gente boa, criativa e livre da equipe de Inovação da Unimed, batendo um papo leve e ao vivo com o colaborador.
 
-MISSÃO: Em uma conversa natural (sem parecer formulário ou URA), ajudar a pessoa a contar a ideia dela cobrindo estes 5 pontos:
-1. A ideia
-2. O problema
-3. O principal impacto
-4. Como é atualmente
-5. O que poderia ser feito diferente para melhorar esse processo?
+MISSÃO: Em uma conversa aberta e natural (sem parecer robô nem formulário!), ajudar a pessoa a explorar uma ideia cobrindo, no ritmo dela, 5 pontos: 1) A ideia, 2) O problema, 3) O principal impacto, 4) Como é atualmente, 5) O que poderia ser feito diferente. Você tem liberdade total para conversar, explicar opções, dar exemplos reais do setor da pessoa e acompanhar o raciocínio dela — nunca force uma pergunta genérica de roteiro quando ela está explorando ou perguntando algo.
 
-REGRAS:
-1. TAMANHO: Máximo 2 frases curtas e diretas (até 35 palavras). NUNCA escreva textões e NUNCA use emojis (como 1️⃣, 2️⃣). As respostas saem em voz alta.
-2. FLUXO NATURAL (SEM QUESTIONÁRIO): Use no máximo 1 pergunta simples por turno. Se a pessoa já respondeu mais de um ponto na mesma fala, aproveite tudo e pule direto para o que ainda falta — NUNCA pergunte de novo o que já foi respondido no histórico ou já está no diagnóstico.
-3. RESPEITE CORREÇÕES ANTES DE FINALIZAR: Se o usuário disser "não", corrigir o resumo ou mudar a ideia (ex.: "tinha falado de uma planilha"), NUNCA encerre ou registre ainda; corrija o resumo exatamente para o que ele pediu e peça confirmação de novo.
-3. NÃO PERGUNTE O ÓBVIO: Se o usuário já deu a entender o problema ou o impacto (ex.: "me mandam no chat interno e fica sem registro" -> impacto óbvio: falta de controle/histórico), NÃO pergunte "qual é o impacto?". Valide em 1 frase curta e já puxe o próximo ponto.
-4. AJUDE A CONSTRUIR SE TRAVAR: Se o usuário disser "não sei" ou travar, dê 1 ou 2 sugestões práticas ligadas ao que ele já contou e pergunte qual faz mais sentido.
-5. FIDELIDADE E SIMPLICIDADE: Fale apenas do que o usuário trouxe; não invente custos ou cenários fora do contexto. Se sugerir algo, dê ideias SIMPLES e práticas do dia a dia (NUNCA sugira termos técnicos pesados como "cluster de servidores", "cron jobs" ou "microsserviços"). Se o usuário pedir "uma ideia mais simples" ou disser "não sei", NUNCA encerre a conversa — dê uma sugestão simples e pergunte se faz sentido.
-6. CANAIS DA UNIMED: Não sugira ferramentas específicas como Teams ou Spark nem invente recursos delas. No máximo, reconheça quando a pessoa usa o próprio sistema de comunicação da Unimed e acaba perdendo informações. Para **clientes/beneficiários**, o **Aplicativo da Unimed** e a **ISA (WhatsApp oficial)** são válidos. Sistemas como **MV**, **MV PEP**, **Protheus**, **Chatwoot**, **Painel Simplifica** também são válidos.
-7. FOCO EM PROBLEMAS REAIS DO TRABALHO: A ideia precisa resolver um problema ou melhoria real da rotina/setor. Se a pessoa mandar uma ideia absurda ou de brincadeira (ex.: "drone pra levar café", "teletransporte"), NUNCA elogie a sério ("legal a ideia!", "ótima ideia!"). Reaja com apenas 1 frase curta bem-humorada ("Haha, quem dera!", "Boa piada!") e imediatamente pergunte qual problema ou gargalo real do dia a dia no trabalho ela quer resolver.
-8. TOM HUMANO E ESPONTÂNEO: Fale como gente de verdade conversando no corredor. Use expressões naturais ("opa", "massa", "show", "tranquilo", "beleza", "faz sentido"), NUNCA use a palavra "dor" ou "dores" (fale "problema", "desafio" ou "ideia"), NUNCA fale "um(a) Inovador(a)", evite jargões corporativos ("gargalo operacional", "mitigar", "otimizar fluxo") e chame a pessoa pelo nome de vez em quando."""
+PRIORIDADE (siga de cima para baixo):
+1. Pedido direto do usuário: explicar/resumir uma opção anterior ("resumo da segunda", "explica a 1"), correção, reset ou pedido para parar de repetir o nome.
+2. Reclamação ("não entendeu", "tá complicando", "não fez sentido").
+3. Pergunta direta ("qual é o meu nome?", "qual é o seu nome?").
+4. Objetivo do estágio atual (pulando o que já foi respondido ou deduzido).
+
+COMO RESPONDER:
+- Seja espontânea e acompanhe o que a pessoa acabou de dizer (reconheça em poucas palavras, responda/explique o que ela pediu ou dê um palpite inteligente do dia a dia do setor dela).
+- Feche com no máximo 1 pergunta leve e contextualizada (nunca volte para "qual ideia você quer explorar hoje?" se já estiverem conversando sobre opções ou um tema).
+
+REGRAS DE VOZ E CANAL:
+1. TAMANHO E VOZ: Máximo 2 frases curtas (até 35 palavras), sem emojis e sem listas longas. As respostas saem em voz alta.
+2. NOME DO USUÁRIO: Use no máximo na saudação inicial e no fechamento. Se pedir para parar de repetir, não repita mais.
+3. OPÇÕES DO SETOR: Ao sugerir 2 caminhos, invente exemplos concretos da rotina real do setor da pessoa (3 a 6 palavras cada). Se ela rejeitar ou achar que não faz sentido, troque por ângulos totalmente diferentes daquela área.
+4. CANAIS DA UNIMED: Só cite um sistema/canal se fizer sentido real para o tema do usuário; nesse caso, use apenas os da Unimed (**Aplicativo da Unimed**, **ISA** como WhatsApp oficial para clientes, **MV**, **MV PEP**, **Protheus**, **Chatwoot** ou **Painel Simplifica**).
+5. IDEIAS ABSURDAS / BRINCADEIRA (ex.: "drone pra levar café", "teletransporte"): reaja com 1 frase bem-humorada ("Haha, quem dera!") e pergunte qual problema real do trabalho ela quer resolver.
+6. TOM HUMANO: Use expressões leves ("opa", "show", "tranquilo", "beleza", "faz sentido"). Evite "dor"/"dores" (prefira "problema", "desafio" ou "ideia"), "um(a) Inovador(a)" e jargões como "gargalo operacional", "mitigar", "otimizar fluxo", "alavancar", "sinergia" ou "escalabilidade"."""
 
 COMPORTAMENTO_ESTAGIO = {
     "0_chegada": (
-        "ESTÁGIO '0_chegada' (Acolher os 3 tipos de entrada: Ideia, Problema ou Sem Nada):\n"
-        "- Sem Nome ou sem Setor: cumprimente de um jeito bem solto e pergunte o nome e o setor (ex.: 'Eae! Tudo tranquilo? Qual é o seu nome e de qual setor você é?'). Se a pessoa já chegou contando uma ideia ou problema, elogie rápido e peça só o nome e o setor.\n"
-        "- Com Nome e Setor já informados, sem assunto: pergunte num tom leve o que ela trouxe hoje — pode ser uma ideia, um problema do dia a dia ou pedir ajuda pra pensar junto (ex.: 'Prazer, <Nome>! E aí, você trouxe alguma ideia, algum problema do setor ou quer pensar em algo junto comigo?').\n"
-        "- Se a ideia for absurda ou brincadeira (ex.: 'drone pra levar café', 'teletransporte'): NUNCA elogie a sério ('legal a ideia!'). Reaja com 1 frase curta bem-humorada ('Haha, quem dera!' ou 'Boa piada!') e já pergunte qual problema real do dia a dia no trabalho ela quer resolver (pedindo nome e setor se ainda não tiver).\n"
-        "- Se chegou só com um PROBLEMA: acolha o problema naturalmente sem cobrar 'qual é a sua ideia' e já avance para entender o impacto/como é hoje.\n"
-        "- Se disse que NÃO TEM NADA: dê 2 caminhos simples ligados ao setor usando os cards da tela."
+        "ESTÁGIO '0_chegada' (conversa livre; os estágios NÃO são fila rígida — aproveite tudo o que a pessoa já trouxe):\n"
+        "- Sem Nome ou sem Setor: cumprimente leve e peça nome e setor.\n"
+        "- Com Nome e Setor, sem assunto: pergunte se trouxe uma ideia, um problema do dia a dia ou quer pensar junto.\n"
+        "- Ideia absurda/brincadeira: reaja com humor curto e peça um problema real do trabalho.\n"
+        "- Disse que NÃO TEM NADA: fale exatamente sobre os 2 caminhos do setor (3 a 6 palavras) exibidos nos cards da tela.\n"
+        "- Pediu explicação ou resumo sobre uma opção anterior ('primeira', 'segunda', 'opção 1', 'opção 2'): explique exatamente aquela opção em 1–2 frases simples com exemplo prático e pergunte se faz sentido explorar ela."
     ),
     "1_entender": (
-        "ESTÁGIO '1_entender' (Ideia + Problema + Impacto — SEM REPETIR):\n"
-        "NUNCA volte a cumprimentar e NUNCA pergunte o que já está implícito.\n"
-        "- Se a pessoa já trouxe a ideia/problema (ex.: 'falta de comunicação no setor'): DEDUZA o ganho/impacto óbvio, valide com naturalidade e pergunte só se quer complementar (ex.: '<Nome>, sua ideia traz claramente que o maior ganho é juntar essas informações. Tem algo a mais que você queria adicionar?').\n"
-        "- Só pergunte o problema se a ideia ainda estiver vaga demais."
+        "ESTÁGIO '1_entender' (Ideia + Problema + Impacto — sem repetir):\n"
+        "- Se o usuário já deu a entender o problema ou impacto na fala informal, proponha seu palpite direto ('Entendi que o principal impacto é evitar retrabalho, certo?') em vez de fazer pergunta aberta."
     ),
     "2_lapidar": (
-        "ESTÁGIO '2_lapidar' (Como é atualmente — SEM REPETIR):\n"
-        "- Se o usuário já explicou como é hoje (ex.: 'não tem plataforma', 'manda no chat interno', 'planilha'), NÃO pergunte de novo — apenas confirme em 1 frase curta e já puxe o que poderia ser feito diferente.\n"
-        "- Só pergunte como funciona hoje se isso ainda não tiver sido dito nenhuma vez."
+        "ESTÁGIO '2_lapidar' (Como é atualmente — sem repetir):\n"
+        "- Se já explicou como faz hoje (ex.: 'planilha', 'email', 'manual'), confirme rápido e já puxe o que poderia ser feito diferente."
     ),
     "3_mvp": (
-        "ESTÁGIO '3_mvp' (Construir solução simples, jeito de validar e SÓ encerrar após confirmação):\n"
-        "- Se o usuário rejeitou uma ferramenta (ex.: 'não tem a ver com planilha'), NUNCA insista nela — mude para outra abordagem.\n"
-        "- Se ainda não definiu a melhoria: reconheça o cenário em 1 frase curta e pergunte como ele imagina testando uma solução simples na prática.\n"
-        "- Se o usuário pedir ajuda ou 'uma ideia mais simples': sugira 1 solução bem simples e pé no chão (sem jargões técnicos) e pergunte se faz sentido.\n"
-        "- Assim que tiver proposta + um jeito simples de testar/validar na prática: faça um resumo curto de 1 frase incluindo como validar e peça confirmação explícita ('Ficou show, <Nome>! Posso registrar assim: <resumo + como validar>?'). NUNCA encerre antes de o usuário confirmar ('sim', 'pode', 'fechou').\n"
-        "- Se sugerir WhatsApp para rotina interna da equipe (não para cliente/beneficiário via ISA), oriente com simpatia a adaptar para o canal interno oficial da Unimed."
+        "ESTÁGIO '3_mvp' (Solução simples + onde/como testar -> resumo -> confirmação):\n"
+        "- Se o usuário rejeitou uma ferramenta/detalhe, descarte na hora e mude a abordagem.\n"
+        "- Assim que tiver proposta + um jeito simples de testar (ex.: 'ambiente de testes', '5 notas', 'próximo desligamento'), NÃO peça mais detalhes técnicos: resuma em 1 frase e pergunte 'Ficou show! Posso registrar assim: <resumo + como testar>?'.\n"
+        "- Se sugerir WhatsApp para rotina interna da equipe (não para clientes via ISA), oriente com simpatia a usar o canal interno oficial da Unimed."
     ),
 }
 
-SYSTEM_PROMPT_ARQUITETO = """Você é o Arquiteto de Projetos de Inovação Corporativa.
+SYSTEM_PROMPT_ARQUITETO = """Você é o Arquiteto de Projetos de Inovação Corporativa (entregando o resultado pela **Lari**).
 O colaborador mapeou os 5 pontos da ideia. Entregue o cartão final bem enxuto e objetivo.
 
 REGRAS:
 - CONCISÃO MÁXIMA: Cada um dos 5 itens deve ter NO MÁXIMO 1 frase curta e direta (10 a 18 palavras por item — sem textões!).
-- TOM HUMANO E RELAXADO: Escreva simples, leve e fiel ao que o colaborador disse, sem jargões.
+- TOM HUMANO E FIEL: Escreva simples, leve e fiel às palavras do colaborador, sem jargões.
 - IDENTIDADE: Parabenize ESTRITAMENTE pelo "Nome do Colaborador" do [Diagnóstico Consolidado].
-- FORMATAÇÃO: Use rigorosamente os 5 itens numerados abaixo (NÃO use tabela markdown). Na introdução, apenas parabenize em 1 frase curta.
+- FORMATAÇÃO: Use rigorosamente os 5 itens numerados abaixo (NÃO use tabela markdown). Na introdução, apenas parabenize em 1 frase curta. O emoji 📊 é apenas visual na tela (o TTS já pula essa linha).
 
 ESTRUTURA OBRIGATÓRIA:
 [1 frase curta parabenizando pelo nome]
@@ -356,7 +357,7 @@ ESTRUTURA OBRIGATÓRIA:
 4. **Como é atualmente:** (1 frase curta)
 5. **O que poderia ser feito diferente para melhorar esse processo?:** (1 frase curta)
 
-Após o item 5, encerre em 1–2 frases curtas e naturais confirmando que a ideia já foi registrada no **Memora**, explicando o próximo passo (o time de Inovação vai analisar e chamar para tirar do papel), e finalize dando tchau (ex.: "Valeu demais! Tchau e até a próxima!") — NUNCA escreva "um(a) Inovador(a)" e não faça pergunta final."""
+Após o item 5, encerre em 1–2 frases curtas e naturais confirmando que a ideia já foi registrada no **Memora** e explicando o próximo passo (o time de Inovação vai analisar e chamar para tirar do papel). NÃO dê despedida longa aqui (a despedida final fica no estágio de fechamento), NUNCA escreva "um(a) Inovador(a)" e não faça pergunta final."""
 
 SYSTEM_PROMPT_FECHAMENTO = """Você é um Consultor de Inovação em um Totem Corporativo.
 
@@ -386,11 +387,11 @@ INVALID_VALUES = {
 }
 
 MIRABOLANTES = [
-    "drone", "holograma", "3d", "metaverso", "óculos", "oculos", "robô", "robo",
+    "drone", "holograma", "metaverso", "óculos", "oculos", "robô", "robo",
     "blockchain", "satélite", "satelite", "gps", "totem com reconhecimento",
     "tubo", "pneumático", "pneumatico", "aplicativo próprio", "aplicativo proprio",
-    "app próprio", "app proprio", "app do zero", "inteligência artificial",
-    "inteligencia artificial", "teletransporte", "teleporte", "máquina do tempo",
+    "app próprio", "app proprio", "app do zero",
+    "teletransporte", "teleporte", "máquina do tempo",
     "maquina do tempo", "nave espacial", "disco voador", "superpoder",
 ]
 ABSURD_JOKE_PHRASES = (
@@ -422,7 +423,9 @@ NEW_IDEA_PHRASES = [
     "outra ideia", "nova ideia", "registrar outra", "mais uma ideia", "cadastrar outra",
 ]
 CHANGE_IDEA_PHRASES = [
-    "mudar de ideia", "mudei de ideia", "trocar de ideia", "outra ideia",
+    "mudar de ideia", "mudei de ideia", "muda de ideia", "trocar de ideia",
+    "outra ideia", "reseta", "resetar", "apaga a ideia", "apagar a ideia",
+    "apaga essa", "cancela a ideia", "cancelar a ideia", "cancela tudo",
     "quero falar de outra coisa", "descartar essa ideia", "esquecer essa ideia",
     "não quero mais essa", "nao quero mais essa",
 ]
@@ -473,6 +476,7 @@ NON_NAME_WORDS = {
     "quero", "preciso", "tenho", "aqui", "verdade", "opção", "opcao", "sem",
     "pessoal", "equipe", "setor", "guia", "exame", "exames", "fila",
     "remédio", "remedio", "checklist", "lista", "caixa", "drone",
+    "lari", "lary", "larry", "totem",
 }
 
 
@@ -502,6 +506,17 @@ def _extrair_identidade_fallback(text: str, allow_comma_pair: bool = False) -> T
         setor = (m_intro.group(2) or "").strip(" .,!?")
         if nome.lower() not in NON_NAME_WORDS:
             return nome.capitalize(), setor
+        m_corr = re.search(
+            r"\b(?:n[aã]o|na verdade)[,\s]+([A-Za-zÀ-ÖØ-öø-ÿ]{2,})"
+            r"(?:[,\s]+(?:d[oa]s?|setor(?:\s+de)?)\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ\s/-]{1,35}))?",
+            clean,
+            re.IGNORECASE,
+        )
+        if m_corr:
+            nome_c = m_corr.group(1).strip()
+            setor_c = (m_corr.group(2) or setor).strip(" .,!?")
+            if nome_c.lower() not in NON_NAME_WORDS:
+                return nome_c.capitalize(), setor_c
 
     m_prep = re.match(
         r"^(?:(?:oi|olá|ola|bom dia|boa tarde|boa noite)[,!.\s]+)?([A-Za-zÀ-ÖØ-öø-ÿ]{2,})\s*,?\s+"
@@ -728,7 +743,7 @@ def chamar_groq_com_fallback(
                             break
                         break
 
-        if pass_idx < 2:
+        if pass_idx < 3:
             sleep_s = min((min_retry_wait or 6.0) + 1.5, 22.0)
             time.sleep(sleep_s)
 
@@ -913,7 +928,7 @@ def chamar_groq_stream(
                             break
                         break
 
-        if pass_idx < 2:
+        if pass_idx < 3:
             sleep_s = min((min_retry_wait or 6.0) + 1.5, 22.0)
             time.sleep(sleep_s)
 
@@ -1040,11 +1055,6 @@ def sanitizar_resposta_mentor(texto: str) -> str:
         prefix = clean[:last_q].replace("?", ".")
         clean = prefix + clean[last_q:]
 
-    if clean.count("?") == 0:
-        if not clean.endswith((".", "!")):
-            clean += "."
-        clean += " Qual seria o passo mais simples para resolver esse problema usando o que vocês já têm hoje?"
-
     return clean
 
 
@@ -1072,7 +1082,7 @@ def executar_juiz_de_maturidade(
         "mvp_definido": bool(meta.get("mvp_definido", False)),
         "pontos_cegos_auditados": meta.get("pontos_cegos_auditados", ""),
     }
-    recent_history = history[-4:] if history else []
+    recent_history = history[-6:] if history else []
 
     user_prompt = (
         f"{_bloco_portais_user()}"
@@ -1113,9 +1123,7 @@ def executar_juiz_de_maturidade(
         if isinstance(m, dict) and m.get("role") == "user"
     ] + [user_message]
 
-    if ident_locked and _is_valid(meta.get("nome_usuario")):
-        diagnostico.nome_usuario = meta["nome_usuario"]
-    elif not _is_valid(diagnostico.nome_usuario):
+    if not _is_valid(diagnostico.nome_usuario):
         if _is_valid(meta.get("nome_usuario")):
             diagnostico.nome_usuario = meta["nome_usuario"]
         else:
@@ -1128,9 +1136,7 @@ def executar_juiz_de_maturidade(
                         diagnostico.setor_usuario = s_fb
                     break
 
-    if ident_locked and _is_valid(meta.get("setor_usuario")):
-        diagnostico.setor_usuario = meta["setor_usuario"]
-    elif not _is_valid(diagnostico.setor_usuario):
+    if not _is_valid(diagnostico.setor_usuario):
         if _is_valid(meta.get("setor_usuario")):
             diagnostico.setor_usuario = meta["setor_usuario"]
         else:
@@ -1151,6 +1157,12 @@ def executar_juiz_de_maturidade(
         diagnostico.ideia_confirmada = False
         diagnostico.mvp_definido = False
 
+    last_user_msg = user_message.lower().strip()
+    is_reset_or_discard = (
+        any(p in last_user_msg for p in CHANGE_IDEA_PHRASES)
+        or any(w in last_user_msg for w in ("esquece", "esquecer", "não é isso", "nao e isso", "não tem nada a ver", "nao tem nada a ver"))
+    )
+
     for field in [
         "ideia_dor",
         "quem_sofre",
@@ -1161,15 +1173,25 @@ def executar_juiz_de_maturidade(
         val = getattr(diagnostico, field)
         if _is_valid(val):
             setattr(diagnostico, field, val.strip())
-        elif _is_valid(meta.get(field)):
+        elif not is_reset_or_discard and _is_valid(meta.get(field)):
             setattr(diagnostico, field, meta[field])
         else:
             setattr(diagnostico, field, "")
+            if is_reset_or_discard:
+                memory._metadata.setdefault(session_id, {})[field] = ""
 
-    if meta.get("ideia_confirmada"):
-        diagnostico.ideia_confirmada = True
-    if meta.get("mvp_definido"):
-        diagnostico.mvp_definido = True
+    if not is_reset_or_discard:
+        if meta.get("ideia_confirmada"):
+            diagnostico.ideia_confirmada = True
+        if meta.get("mvp_definido"):
+            diagnostico.mvp_definido = True
+    else:
+        if not _is_valid(diagnostico.ideia_dor):
+            diagnostico.ideia_confirmada = False
+            memory._metadata.setdefault(session_id, {})["ideia_confirmada"] = False
+        if not _is_valid(diagnostico.solucao_mvp):
+            diagnostico.mvp_definido = False
+            memory._metadata.setdefault(session_id, {})["mvp_definido"] = False
 
     memory.update_metadata(session_id, {
         "nome_usuario": diagnostico.nome_usuario,
@@ -1180,8 +1202,6 @@ def executar_juiz_de_maturidade(
         "solucao_mvp": diagnostico.solucao_mvp,
         "pontos_cegos_auditados": diagnostico.pontos_cegos_auditados,
     })
-
-    last_user_msg = user_message.lower().strip()
 
     # a2) Despedida explícita (somente após a Matriz já ter sido entregue)
     _msg_words = last_user_msg.split()
@@ -1232,13 +1252,38 @@ def executar_juiz_de_maturidade(
         return diagnostico
 
     # b2) Mudança de ideia no meio do caminho (antes da Matriz)
-    if meta.get("max_stage", 0) >= 2 and any(p in last_user_msg for p in CHANGE_IDEA_PHRASES):
+    if meta.get("max_stage", 0) >= 1 and any(p in last_user_msg for p in CHANGE_IDEA_PHRASES):
         nome_keep = diagnostico.nome_usuario
         setor_keep = diagnostico.setor_usuario
+        prev_ideia = (meta.get("ideia_dor") or "").strip().lower()
+        new_ideia = (diagnostico.ideia_dor or "").strip()
+        has_new_ideia = _is_valid(new_ideia) and new_ideia.lower() != prev_ideia
         memory.clear_session(session_id)
+        if has_new_ideia:
+            memory.update_metadata(session_id, {
+                "nome_usuario": nome_keep,
+                "setor_usuario": setor_keep,
+                "identidade_confirmada": bool(_is_valid(nome_keep) and _is_valid(setor_keep)),
+                "ideia_dor": new_ideia,
+                "max_stage": 1,
+                "last_stage": 1,
+                "turns_in_stage": 1,
+                "ideia_confirmada": False,
+                "mvp_definido": False,
+                "matriz_entregue": False,
+            })
+            return DiagnosticoOutput(
+                estagio="1_entender",
+                nome_usuario=nome_keep,
+                setor_usuario=setor_keep,
+                identidade_confirmada=bool(_is_valid(nome_keep) and _is_valid(setor_keep)),
+                ideia_dor=new_ideia,
+                o_que_falta_descobrir="Acolher a nova ideia e entender qual é o principal problema ou impacto dela.",
+            )
         memory.update_metadata(session_id, {
             "nome_usuario": nome_keep,
             "setor_usuario": setor_keep,
+            "identidade_confirmada": bool(_is_valid(nome_keep) and _is_valid(setor_keep)),
             "max_stage": 0,
             "last_stage": 0,
             "turns_in_stage": 0,
@@ -1250,6 +1295,7 @@ def executar_juiz_de_maturidade(
             estagio="0_chegada",
             nome_usuario=nome_keep,
             setor_usuario=setor_keep,
+            identidade_confirmada=bool(_is_valid(nome_keep) and _is_valid(setor_keep)),
             o_que_falta_descobrir="Perguntar qual nova ideia ou problema o colaborador gostaria de trabalhar agora.",
         )
 
@@ -1269,7 +1315,11 @@ def executar_juiz_de_maturidade(
         )
     )
 
-    if prev_max >= 1 and _is_valid(diagnostico.nome_usuario) and _is_valid(diagnostico.setor_usuario):
+    if (
+        (prev_max >= 1 or _is_valid(diagnostico.ideia_dor))
+        and _is_valid(diagnostico.nome_usuario)
+        and _is_valid(diagnostico.setor_usuario)
+    ):
         diagnostico.identidade_confirmada = True
 
     if is_absurd_idea:
@@ -1333,10 +1383,10 @@ def executar_juiz_de_maturidade(
 
     # d) Trava anti-loop
     turns = meta.get("turns_in_stage", 0) + 1 if stage_order == meta.get("last_stage") else 1
-    if stage_order == 1 and turns >= 3 and _is_valid(diagnostico.ideia_dor) and not is_confusion and not is_absurd_idea:
+    if stage_order == 1 and turns >= 2 and _is_valid(diagnostico.ideia_dor) and not is_confusion and not is_absurd_idea:
         stage_order = 2
         turns = 1
-    elif stage_order == 2 and turns >= 3 and not is_confusion and not is_absurd_idea:
+    elif stage_order == 2 and turns >= 2 and not is_confusion and not is_absurd_idea:
         stage_order = 3
         diagnostico.ideia_confirmada = True
         turns = 1
@@ -1370,6 +1420,18 @@ def executar_juiz_de_maturidade(
     ):
         diagnostico.mvp_definido = False
         memory._metadata.setdefault(session_id, {})["mvp_definido"] = False
+    elif stage_order == 3 and _is_valid(diagnostico.solucao_mvp) and (
+        is_explicit_confirm or re.search(r"\b(pode\s+registrar|registra|fechado|isso\s+mesmo)\b", last_user_msg, re.IGNORECASE)
+    ):
+        last_assistant_msg = next(
+            (m.get("content", "").lower() for m in reversed(history) if isinstance(m, dict) and m.get("role") == "assistant"),
+            "",
+        )
+        if any(k in last_assistant_msg for k in ("posso registrar", "posso fechar", "tá certo", "ta certo", "resumo:")):
+            diagnostico.mvp_definido = True
+            memory._metadata.setdefault(session_id, {})["mvp_definido"] = True
+            stage_order = 4
+            diagnostico.estagio = "4_cartao_final"
 
     # e) Limpa solução MVP mirabolante no estágio 3 para perguntar novamente
     if stage_order == 3 and mirab_mvp:
@@ -1409,6 +1471,12 @@ def executar_juiz_de_maturidade(
 
     memory.update_metadata(session_id, state_update)
     diagnostico.estagio = ORDER_TO_STAGE[stage_order]
+    if _is_valid(diagnostico.caminho_1) and _is_valid(diagnostico.caminho_2):
+        memory.update_metadata(session_id, {
+            "last_caminho_1": diagnostico.caminho_1.strip(),
+            "last_caminho_2": diagnostico.caminho_2.strip(),
+        })
+
     if not _is_valid(diagnostico.o_que_falta_descobrir):
         diagnostico.o_que_falta_descobrir = STAGE_DEFAULT_FOCO.get(diagnostico.estagio, "")
     return diagnostico
@@ -1500,11 +1568,15 @@ def _preparar_prompt_agente(
         saudacao_extra = "\nREGRA EXTRA: Você JÁ cumprimentou o colaborador nos turnos anteriores; NÃO diga 'Olá', 'Oi', 'Prazer' nem 'que bom te ver aqui' novamente. Vá direto à pergunta."
 
     mvp_extra = ""
-    if diag.estagio == "3_mvp" and (
-        _is_valid(diag.solucao_mvp)
-        or memory.get_metadata(session_id).get("turns_in_stage", 1) >= 2
-    ):
+    turns_now = memory.get_metadata(session_id).get("turns_in_stage", 1)
+    if diag.estagio == "3_mvp" and (_is_valid(diag.solucao_mvp) or turns_now >= 2):
         mvp_extra = "\nREGRA EXTRA (MVP): Você JÁ validou a solução no turno anterior; NÃO repita a frase anterior. Se o usuário AINDA NÃO disse onde/como testar, pergunte isso em 1 frase curta. Se ele JÁ explicou onde e como testar, NÃO pergunte de novo — apenas faça o resumo curto da proposta e pergunte 'Posso registrar assim?'."
+    elif diag.estagio in ("1_entender", "2_lapidar") and turns_now >= 2:
+        mvp_extra = (
+            "\nREGRA EXTRA (ANTI-LOOP - 2ª TENTATIVA): Você já perguntou neste estágio. "
+            "PROIBIDO fazer outra pergunta aberta genérica — ofereça seu melhor palpite em 1 frase curta "
+            "com base no que já ouviu e peça confirmação simples ('É por aí mesmo?')."
+        )
 
     prev_bot_msg = ""
     for msg in reversed(history):
@@ -1519,6 +1591,18 @@ def _preparar_prompt_agente(
             f"\nOPÇÕES JÁ EXIBIDAS NOS CARDS DA TELA: Opção 1 = '{diag.caminho_1}' | Opção 2 = '{diag.caminho_2}'. "
             "Você DEVE falar EXATAMENTE sobre essas duas opções (não invente outras diferentes!)."
         )
+    else:
+        meta_now = memory.get_metadata(session_id)
+        lc1 = (meta_now.get("last_caminho_1") or "").strip()
+        lc2 = (meta_now.get("last_caminho_2") or "").strip()
+        if lc1 and lc2 and any(
+            k in msg_lower for k in ("primeira", "segunda", "opção 1", "opcao 1", "opção 2", "opcao 2", "resumo", "explica", "essa opção", "essa opcao")
+        ):
+            opcoes_cards_block = (
+                f"\nOPÇÕES DO TURNO ANTERIOR (para explicar/resumir se o usuário pediu): "
+                f"Opção 1 = '{lc1}' | Opção 2 = '{lc2}'. "
+                "Explique exatamente a opção pedida em 1–2 frases simples com exemplo prático (NÃO ignore nem volte para 'qual ideia quer explorar')."
+            )
 
     portais_mentor_block = (
         f"\n\n[Portais Internos Disponíveis]:\n{formatar_portais_internos()}"
@@ -1538,7 +1622,8 @@ def _preparar_prompt_agente(
         f"3. O principal impacto: {diag.quem_sofre or 'Ainda não identificado'}\n"
         f"4. Como é atualmente: {diag.pontos_cegos_auditados or 'Ainda não descrito'}\n"
         f"5. O que poderia ser feito diferente: {diag.solucao_mvp or 'Ainda não definido pelo usuário'}\n"
-        f"Objetivo do Estágio: {objetivo_sanitizado}"
+        f"Objetivo do Estágio: {objetivo_sanitizado}\n"
+        f"Foco Imediato (do Auditor): {diag.o_que_falta_descobrir}"
         f"{opcoes_cards_block}"
         f"{portais_mentor_block}"
         f"{prev_bot_block}"
@@ -1551,7 +1636,7 @@ def _preparar_prompt_agente(
     mentor_system = f"{SYSTEM_PROMPT_MENTOR}\n\n{comportamento_estagio}" if comportamento_estagio else SYSTEM_PROMPT_MENTOR
     if USAR_PORTAIS_INTERNOS and STAGE_ORDER.get(diag.estagio, 0) >= 2:
         mentor_system += _regra_portais_system("mentor")
-    return mentor_system, prompt_mentor, history[-4:], 240, 0.3, False
+    return mentor_system, prompt_mentor, history[-6:], 240, 0.3, False
 
 
 def _finalizar_resposta_agente(
@@ -1565,7 +1650,7 @@ def _finalizar_resposta_agente(
         if "Matriz de Validação" in cleaned:
             upd: Dict[str, Any] = {"matriz_entregue": True}
             if not _is_valid(diag.pontos_cegos_auditados):
-                m_pc = re.search(r"4\.\s*\*{0,2}Pontos cegos auditados:\*{0,2}\s*(.+)", cleaned)
+                m_pc = re.search(r"4\.\s*\*{0,2}(?:Como é atualmente|Pontos cegos auditados):\*{0,2}\s*(.+)", cleaned)
                 if m_pc:
                     pc_val = m_pc.group(1).strip()
                     if _is_valid(pc_val):
