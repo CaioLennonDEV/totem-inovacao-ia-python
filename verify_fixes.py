@@ -1,6 +1,7 @@
 """Suíte de testes de regressão offline para main.py e audio_service.py (sem chamadas de rede)."""
 import base64
 import json
+import os
 from fastapi.testclient import TestClient
 import audio_service
 import main
@@ -36,7 +37,7 @@ class MockLLM:
         base.update(overrides)
         self.juiz_queue.append(json.dumps(base, ensure_ascii=False))
 
-    def __call__(self, messages, max_tokens=512, temperature=0.3, is_matrix=False, require_json=False):
+    def __call__(self, messages, max_tokens=512, temperature=0.3, is_matrix=False, require_json=False, **kwargs):
         self.calls.append({
             "messages": messages,
             "max_tokens": max_tokens,
@@ -170,6 +171,7 @@ def test_05_atalho_chegou_claro_para_mvp():
         quem_sofre="time de inovação",
         ideia_lapidada="registro simples das tarefas do dia",
         ideia_confirmada=True,
+        pontos_cegos_auditados="anotações soltas em papel e mensagens",
         solucao_mvp="registrar tarefas no dia a dia",
         mvp_definido=True,
     )
@@ -183,7 +185,7 @@ def test_06_lapidar_e_confirmacao():
     sid = "t06"
     main.memory.clear_session(sid)
 
-    # Fica em 2_lapidar enquanto ideia_confirmada=False
+    # Fica em 1_entender enquanto ideia_confirmada=False (portão atual exige confirmação p/ 2_lapidar)
     mock.queue_juiz(
         estagio="2_lapidar",
         nome_usuario="Ana",
@@ -194,13 +196,14 @@ def test_06_lapidar_e_confirmacao():
         ideia_confirmada=False,
     )
     diag, _ = main.processar_turno(sid, "o financeiro sofre com atraso de boletos")
-    assert diag.estagio == "2_lapidar", f"Esperado 2_lapidar, veio {diag.estagio}"
+    assert diag.estagio == "1_entender", f"Esperado 1_entender, veio {diag.estagio}"
 
-    # Usuário confirma -> avança para 3_mvp
+    # Usuário confirma e já se sabe como é atualmente -> avança para 3_mvp
     mock.queue_juiz(
         estagio="3_mvp",
         ideia_lapidada="aviso simples antes do vencimento",
         ideia_confirmada=True,
+        pontos_cegos_auditados="conferência manual em planilha no fim do mês",
     )
     diag, _ = main.processar_turno(sid, "é isso")
     assert diag.estagio == "3_mvp", f"Esperado 3_mvp após confirmação, veio {diag.estagio}"
@@ -251,6 +254,7 @@ def test_07b_anti_loop_no_mvp():
         quem_sofre="RH",
         ideia_lapidada="lembrete diário de ponto",
         ideia_confirmada=True,
+        pontos_cegos_auditados="lembrete verbal da chefia",
         solucao_mvp="aviso no mural da copa",
         mvp_definido=False,
     )
@@ -265,15 +269,24 @@ def test_07b_anti_loop_no_mvp():
     diag, _ = main.processar_turno(sid, "o RH coloca no mural segunda de manhã")
     assert diag.estagio == "3_mvp"
 
-    # 3º turno consecutivo em 3_mvp com solucao_mvp válida (mesmo mvp_definido=False) -> avança para 4_cartao_final
-    mock.agent_reply = "📊 **Matriz de Validação da Ideia**\n1. **Ideia / Dor mapeada:** ponto"
+    # 3º turno em 3_mvp sem confirmação explícita -> NÃO avança sozinho (regra atual anti-registro sem aceite)
     mock.queue_juiz(
         estagio="3_mvp",
         solucao_mvp="aviso no mural da copa",
         mvp_definido=False,
     )
     diag, _ = main.processar_turno(sid, "rodamos por 3 dias nesta semana")
-    assert diag.estagio == "4_cartao_final", f"Esperado 4_cartao_final pelo anti-loop, veio {diag.estagio}"
+    assert diag.estagio == "3_mvp", f"Sem confirmação deveria segurar em 3_mvp, veio {diag.estagio}"
+
+    # Confirmando explicitamente -> avança para 4_cartao_final
+    mock.agent_reply = "📊 **Matriz de Validação da Ideia**\n1. **Ideia / Dor mapeada:** ponto"
+    mock.queue_juiz(
+        estagio="4_cartao_final",
+        solucao_mvp="aviso no mural da copa",
+        mvp_definido=True,
+    )
+    diag, _ = main.processar_turno(sid, "sim, pode registrar assim")
+    assert diag.estagio == "4_cartao_final", f"Esperado 4_cartao_final após confirmação, veio {diag.estagio}"
 
 
 def test_08_concordancia_vaga_no_mvp():
@@ -291,6 +304,7 @@ def test_08_concordancia_vaga_no_mvp():
         quem_sofre="equipe de inovação",
         ideia_lapidada="registro simples das tarefas",
         ideia_confirmada=True,
+        pontos_cegos_auditados="histórico perdido em mensagens soltas",
     )
     diag, _ = main.processar_turno(sid, "sou Caio da Inovação, quero registrar histórico")
     assert diag.estagio == "3_mvp"
@@ -311,7 +325,7 @@ def test_08_concordancia_vaga_no_mvp():
         solucao_mvp="lista compartilhada na pasta da equipe durante 1 semana",
         mvp_definido=True,
     )
-    diag, _ = main.processar_turno(sid, "vamos usar a lista da pasta compartilhada da área por uma semana")
+    diag, _ = main.processar_turno(sid, "sim, pode registrar: vamos usar a lista da pasta compartilhada da área por uma semana")
     assert diag.estagio == "4_cartao_final", f"Esperado 4_cartao_final após resposta objetiva, veio {diag.estagio}"
 
 
@@ -329,6 +343,7 @@ def test_09_cartao_final_encerramento_e_reinicio():
         quem_sofre="RH",
         ideia_lapidada="aviso rápido no mural",
         ideia_confirmada=True,
+        pontos_cegos_auditados="recado verbal no corredor",
         solucao_mvp="quadro na entrada do setor",
         mvp_definido=False,
     )
@@ -341,7 +356,7 @@ def test_09_cartao_final_encerramento_e_reinicio():
         solucao_mvp="quadro na entrada do setor durante 5 dias",
         mvp_definido=True,
     )
-    diag, _ = main.processar_turno(sid, "vamos testar 5 dias no quadro da entrada")
+    diag, _ = main.processar_turno(sid, "sim, pode registrar: vamos testar 5 dias no quadro da entrada")
     assert diag.estagio == "4_cartao_final"
     arquiteto_call = mock.calls[-1]
     assert arquiteto_call["max_tokens"] == 2048
@@ -378,26 +393,30 @@ def test_10_sanitizacao_e_is_valid():
     assert uma_q.count("?") == 1
     assert "Tudo bem!" in uma_q
 
+    # Resposta sem pergunta é válida (ex.: fechamento/resumo); sanitizador só limita a no máximo 1 "?"
     sem_q = main.sanitizar_resposta_mentor("Entendi perfeitamente")
-    assert sem_q.count("?") == 1
+    assert sem_q.count("?") == 0
+    assert main.sanitizar_resposta_mentor("").count("?") == 1
 
 
 def test_11_prompts_regras_fidelidade():
+    # Prompts atuais são os dos 5 pontos (ideia/problema/impacto/como é atualmente/solução)
     for token in (
-        "WhatsApp", "Teams", "Slack", "Google Drive", "Excel",
-        "NÃO use tabela markdown", "TOM HUMANO E PALAVRAS COMUNS",
-        "Pontos cegos auditados", "Matriz de Validação", "Memora",
+        "NÃO use tabela markdown", "TOM HUMANO E FIEL",
+        "Como é atualmente", "Matriz de Validação", "Memora",
+        "fiel às palavras do colaborador",
     ):
         assert token in main.SYSTEM_PROMPT_ARQUITETO, f"Faltando '{token}' em SYSTEM_PROMPT_ARQUITETO"
     assert "Governança" not in main.SYSTEM_PROMPT_ARQUITETO
 
-    assert "(máximo 2 frases)" not in main.SYSTEM_PROMPT_FECHAMENTO
-    assert "palavras comuns" in main.SYSTEM_PROMPT_FECHAMENTO
+    assert "NÃO faça nenhuma pergunta" in main.SYSTEM_PROMPT_FECHAMENTO
+    assert "Memora" in main.SYSTEM_PROMPT_FECHAMENTO
 
-    for token in ("palavras comuns", "fluxo automático", "'e', 'ou' ou vírgulas"):
+    for token in ("TOM HUMANO", "jargões como", "WhatsApp oficial"):
         assert token in main.SYSTEM_PROMPT_MENTOR, f"Faltando '{token}' em SYSTEM_PROMPT_MENTOR"
 
-    assert "NUNCA copie sugestões feitas pelo assistente" in main.SYSTEM_PROMPT_JUIZ
+    # Juiz não pode gravar em solucao_mvp ideia que só a IA sugeriu
+    assert "só preencha `solucao_mvp` com algo que o **próprio colaborador**" in main.SYSTEM_PROMPT_JUIZ
 
 
 def test_12_extracao_identidade_laconica():
@@ -448,6 +467,7 @@ def test_13_brainstorm_no_mvp():
         quem_sofre="faturamento",
         ideia_lapidada="conferência rápida de guias",
         ideia_confirmada=True,
+        pontos_cegos_auditados="conferência manual guia a guia",
     )
     diag, _ = main.processar_turno(sid, "é isso mesmo, conferência rápida de guias")
     assert diag.estagio == "3_mvp"
@@ -475,6 +495,7 @@ def test_14_mvp_sem_repetir_abertura_e_linguagem_equipe():
         quem_sofre="farmácia",
         ideia_lapidada="lista no mural",
         ideia_confirmada=True,
+        pontos_cegos_auditados="controle em caderno",
         solucao_mvp="",
     )
     main.processar_turno(sid, "lista no mural")
@@ -491,7 +512,7 @@ def test_14_mvp_sem_repetir_abertura_e_linguagem_equipe():
     p2 = mock.calls[-1]["messages"][-1]["content"]
     assert "REGRA EXTRA (MVP)" in p2
 
-    assert "quem na sua área" in main.COMPORTAMENTO_ESTAGIO["3_mvp"]
+    assert "Posso registrar assim" in main.COMPORTAMENTO_ESTAGIO["3_mvp"]
 
 
 def test_15_provider_litellm():
@@ -537,7 +558,7 @@ def test_16_dicionario_portais_internos():
             ideia_dor="avisos espalhados",
             quem_sofre="suporte",
             ideia_lapidada="centralizar avisos no Conecta",
-            ideia_confirmada=False,
+            ideia_confirmada=True,
         )
         diag, _ = main.processar_turno(sid, "centralizar avisos no Conecta")
         assert diag.estagio == "2_lapidar"
@@ -552,10 +573,11 @@ def test_16_dicionario_portais_internos():
         mock.queue_juiz(
             estagio="4_cartao_final",
             ideia_confirmada=True,
+            pontos_cegos_auditados="avisos por e-mail solto",
             solucao_mvp="publicar no canal do Conecta esta semana",
             mvp_definido=True,
         )
-        diag, _ = main.processar_turno(sid, "vamos testar esta semana no Conecta")
+        diag, _ = main.processar_turno(sid, "sim, pode registrar: vamos testar esta semana no Conecta")
         assert diag.estagio == "4_cartao_final"
         arquiteto_prompt = mock.calls[-1]["messages"][-1]["content"]
         assert "[Portais Internos Disponíveis]:" in arquiteto_prompt
@@ -769,6 +791,123 @@ def test_19_stt_endpoint():
         audio_service.transcrever_audio = orig_stt
 
 
+def test_20_rejeicao_e_cards_suspendem_mvp_extra():
+    # Regressão da sessão totem-ca4201cd (Caio/Financeiro): rejeição da ideia
+    # da própria IA e pergunta sobre os cards não podem disparar a pergunta
+    # "onde/como testar" da REGRA EXTRA (MVP).
+    mock = MockLLM()
+    main.chamar_groq_com_fallback = mock
+    sid = "t20"
+    main.memory.clear_session(sid)
+    base = dict(
+        estagio="3_mvp",
+        nome_usuario="Caio",
+        setor_usuario="Financeiro",
+        ideia_dor="informações espalhadas",
+        quem_sofre="equipe do financeiro",
+        ideia_lapidada="centralizar informações",
+        ideia_confirmada=True,
+        pontos_cegos_auditados="cada um guarda do seu jeito",
+        solucao_mvp="banco de dados simples no Protheus",
+    )
+    mock.queue_juiz(**base)
+    main.processar_turno(sid, "mas eu n posso criar isso no photeus")
+    p = mock.calls[-1]["messages"][-1]["content"]
+    assert "REGRA EXTRA (MVP)" not in p, "Rejeição não pode ativar REGRA EXTRA (MVP)"
+    assert "REGRA DE PRIORIDADE MÁXIMA" in p
+
+    mock.queue_juiz(**base)
+    main.processar_turno(sid, "apareceu duas opções na minha tela, que isso?")
+    p = mock.calls[-1]["messages"][-1]["content"]
+    assert "REGRA EXTRA (MVP)" not in p, "Pergunta sobre cards não pode ativar REGRA EXTRA (MVP)"
+    assert "REGRA DE PRIORIDADE MÁXIMA" in p
+
+    # Juiz: solução só sugerida pela IA não pode ser gravada em solucao_mvp
+    assert "só preencha `solucao_mvp` com algo que o **próprio colaborador**" in main.SYSTEM_PROMPT_JUIZ
+
+
+def test_21_conversa_livre_modelo_unico():
+    mock = MockLLM()
+    main.chamar_groq_com_fallback = mock
+    sid = "t21"
+    main.memory.clear_session(sid)
+    juiz_base = dict(
+        estagio="3_mvp",
+        nome_usuario="Caio",
+        setor_usuario="Financeiro",
+        ideia_dor="informações espalhadas",
+        quem_sofre="equipe do financeiro",
+        ideia_lapidada="centralizar informações",
+        ideia_confirmada=True,
+        pontos_cegos_auditados="cada um guarda do seu jeito",
+        solucao_mvp="lista compartilhada da equipe",
+    )
+    prev_env = os.environ.get("CONVERSA_LIVRE")
+    try:
+        # Flag ligada: um modelo só, histórico completo, sem regras de estágio.
+        os.environ["CONVERSA_LIVRE"] = "true"
+        assert main._conversa_livre_ativa() is True
+        mock.agent_reply = "Boa, Caio! Me conta mais dessa ideia."
+        mock.queue_juiz(**juiz_base)
+        main.processar_turno(sid, "Oi, sou o Caio do Financeiro e as informações ficam espalhadas")
+        main._aguardar_juiz_background(sid)
+        fala = mock.calls[0]["messages"]
+        assert fala[0]["content"] == main.SYSTEM_PROMPT_CONVERSA_LIVRE
+        texto_fala = "\n".join(m["content"] for m in fala)
+        assert "REGRA EXTRA (MVP)" not in texto_fala
+        assert "Objetivo do Estágio" not in texto_fala
+        assert "Estágio Atual" not in texto_fala
+        # Juiz rodou depois, em background, só como registro.
+        assert len(mock.calls) == 2 and mock.calls[1]["require_json"] is True
+        assert main.memory.get_metadata(sid).get("nome_usuario") == "Caio"
+
+        # Rejeição: nenhuma instrução do sistema força pergunta de teste.
+        mock.agent_reply = "Tranquilo, esquece o Protheus. O que seria viável pra você?"
+        mock.queue_juiz(**juiz_base)
+        _, resposta = main.processar_turno(sid, "mas eu n posso criar isso no photeus")
+        main._aguardar_juiz_background(sid)
+        fala2 = mock.calls[-2]["messages"]
+        # Histórico completo vai como mensagens reais da conversa.
+        assert any("informações ficam espalhadas" in m["content"] for m in fala2)
+        assert any("Me conta mais dessa ideia" in m["content"] for m in fala2)
+        texto_fala2 = "\n".join(m["content"] for m in fala2)
+        assert "REGRA EXTRA (MVP)" not in texto_fala2
+        assert "onde/como testar" not in texto_fala2
+        assert "grupo ou turno" not in resposta.lower()
+
+        # Confirmação do resumo gera a matriz a partir do registro do Juiz.
+        mock.agent_reply = "Fechou! Posso registrar assim: lista compartilhada da equipe?"
+        mock.queue_juiz(**juiz_base)
+        main.processar_turno(sid, "acho que uma lista compartilhada da equipe resolve")
+        main._aguardar_juiz_background(sid)
+        mock.agent_reply = "📊 **Matriz de Validação da Ideia**\n1. **A ideia:** informações espalhadas"
+        mock.queue_juiz(**juiz_base)
+        diag, resposta = main.processar_turno(sid, "sim, pode registrar assim")
+        main._aguardar_juiz_background(sid)
+        assert diag.estagio == "4_cartao_final", diag.estagio
+        assert "Matriz de Validação" in resposta
+        assert main.memory.get_metadata(sid).get("matriz_entregue") is True
+
+        # Flag desligada: comportamento atual (Juiz antes, objetivo de estágio).
+        os.environ["CONVERSA_LIVRE"] = "false"
+        assert main._conversa_livre_ativa() is False
+        sid_off = "t21-off"
+        main.memory.clear_session(sid_off)
+        mock.agent_reply = "Pergunta padrão?"
+        mock.queue_juiz(**juiz_base)
+        main.processar_turno(sid_off, "lista compartilhada da equipe")
+        # 1ª chamada é o Juiz (JSON), 2ª é o Mentor com objetivo de estágio.
+        assert mock.calls[-2]["require_json"] is True
+        mentor = "\n".join(m["content"] for m in mock.calls[-1]["messages"])
+        assert "Objetivo do Estágio" in mentor
+        assert main.SYSTEM_PROMPT_CONVERSA_LIVRE not in mentor
+    finally:
+        if prev_env is None:
+            os.environ.pop("CONVERSA_LIVRE", None)
+        else:
+            os.environ["CONVERSA_LIVRE"] = prev_env
+
+
 def run_all():
     _ensure_dummy_client()
     tests = [
@@ -792,6 +931,8 @@ def run_all():
         test_17_tts_limpeza_e_sentence_buffer,
         test_18_streaming_sse_e_endpoints,
         test_19_stt_endpoint,
+        test_20_rejeicao_e_cards_suspendem_mvp_extra,
+        test_21_conversa_livre_modelo_unico,
     ]
     orig_fn = main.chamar_groq_com_fallback
     try:

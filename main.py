@@ -97,6 +97,18 @@ def _get_groq_api_clients() -> List[Groq]:
 # Para reativar, defina USAR_PORTAIS_INTERNOS=true no .env (ou altere o padrão abaixo para "true").
 USAR_PORTAIS_INTERNOS: bool = os.getenv("USAR_PORTAIS_INTERNOS", "false").strip().lower() == "true"
 
+# Modo "conversa livre" (modelo único): a Lari conversa com o histórico completo
+# da sessão, sem máquina de estágios mandando na fala; o Juiz vira só registro
+# paralelo em background (diag/cards/matriz). Padrão desligado = fluxo atual.
+# Para ligar: CONVERSA_LIVRE=true no .env (lido a cada turno, sem reiniciar).
+CONVERSA_LIVRE: bool = os.getenv("CONVERSA_LIVRE", "false").strip().lower() == "true"
+
+
+def _conversa_livre_ativa() -> bool:
+    if "CONVERSA_LIVRE" in os.environ:
+        return os.environ["CONVERSA_LIVRE"].strip().lower() == "true"
+    return bool(CONVERSA_LIVRE)
+
 PORTAIS_INTERNOS: Dict[str, str] = {
     "Memora": "Portal de Ideias/projetos, Eventos e Formulários",
     "EPA": "Estratégia para Ação — software de gestão de qualidade",
@@ -147,10 +159,16 @@ class MemoryBufferWindow:
     def __init__(self, window_size: int = 12):
         self.window_size = window_size
         self._storage: Dict[str, List[Dict[str, str]]] = {}
+        # Histórico completo da sessão (teto alto só para não vazar memória),
+        # usado pelo modo conversa livre; o fluxo atual segue na janela acima.
+        self._full_storage: Dict[str, List[Dict[str, str]]] = {}
         self._metadata: Dict[str, Dict[str, Any]] = {}
 
     def get_messages(self, session_id: str) -> List[Dict[str, str]]:
         return self._storage.get(session_id, [])
+
+    def get_full_messages(self, session_id: str) -> List[Dict[str, str]]:
+        return list(self._full_storage.get(session_id, []))
 
     def get_metadata(self, session_id: str) -> Dict[str, Any]:
         return self._metadata.get(session_id, {})
@@ -164,6 +182,7 @@ class MemoryBufferWindow:
 
     def clear_session(self, session_id: str):
         self._storage.pop(session_id, None)
+        self._full_storage.pop(session_id, None)
         self._metadata.pop(session_id, None)
 
     def add_interaction(self, session_id: str, user_msg: str, assistant_msg: str):
@@ -173,6 +192,11 @@ class MemoryBufferWindow:
         self._storage[session_id].append({"role": "assistant", "content": assistant_msg})
         if len(self._storage[session_id]) > self.window_size:
             self._storage[session_id] = self._storage[session_id][-self.window_size:]
+        full = self._full_storage.setdefault(session_id, [])
+        full.append({"role": "user", "content": user_msg})
+        full.append({"role": "assistant", "content": assistant_msg})
+        if len(full) > 200:
+            self._full_storage[session_id] = full[-200:]
 
     def count(self, session_id: str) -> int:
         return len(self._storage.get(session_id, []))
@@ -267,7 +291,7 @@ MAPEAMENTO DOS 5 PONTOS DA IDEIA:
 - `ideia_lapidada` = **O problema** (qual é o problema central identificado na situação).
 - `quem_sofre` = **O principal impacto** (qual o principal benefício/impacto esperado com a melhoria, ex.: "Melhor experiência para o cliente", "Menos retrabalho").
 - `pontos_cegos_auditados` = **Como é atualmente** (como esse processo funciona hoje na prática).
-- `solucao_mvp` = **O que poderia ser feito diferente para melhorar esse processo?** (proposta concreta de melhoria/solução).
+- `solucao_mvp` = **O que poderia ser feito diferente para melhorar esse processo?** (proposta concreta de melhoria/solução). REGRA CRÍTICA: só preencha `solucao_mvp` com algo que o **próprio colaborador** propôs ou confirmou explicitamente. Se a ideia foi sugerida apenas pela Lari/assistente (ex.: ela propôs criar algo no Protheus e o usuário não aceitou), deixe `solucao_mvp` como `""` — sugestão da IA ainda não aceita vai, no máximo, para `caminho_1`/`caminho_2`. Se o usuário rejeitar uma solução ("não posso criar isso", "não dá", "não quero isso"), limpe `solucao_mvp` e `mvp_definido: false`.
 - `caminho_1` e `caminho_2` = Se o usuário disser "não sei", "não tenho ideia", "me ajuda", travar OU rejeitar as opções anteriores ("não quero isso", "nenhuma das opções"), PREENCHA `caminho_1` e `caminho_2` com 2 ideias curtas e concretas (3 a 6 palavras cada) **exclusivamente da rotina real do setor informado** (ex.: Comunicação pensa em pauta, campanha, aprovação de peça, intranet, imprensa; TI pensa em chamado, deploy, acesso; RH pensa em onboarding, férias, folha). PROIBIDO usar exemplos genéricos repetidos ou jargões abstratos ("brainstorm", "protótipo rápido", "gargalos criativos"). Se o usuário pedir para explicar/resumir uma opção já dada ("explica a segunda", "resumo da opção 2"), mantenha as opções anteriores em mente e indique em `o_que_falta_descobrir` exatamente qual opção explicar. Se não for caso de sugerir novas opções, deixe ambos vazios `""`.
 
 REGRAS ESTRITAS:
@@ -312,6 +336,19 @@ REGRAS DE VOZ E CANAL:
 4. CANAIS DA UNIMED: Só cite um sistema/canal se fizer sentido real para o tema do usuário; nesse caso, use apenas os da Unimed (**Aplicativo da Unimed**, **ISA** como WhatsApp oficial para clientes, **MV**, **MV PEP**, **Protheus**, **Chatwoot** ou **Painel Simplifica**).
 5. IDEIAS ABSURDAS / BRINCADEIRA (ex.: "drone pra levar café", "teletransporte"): reaja com 1 frase bem-humorada ("Haha, quem dera!") e pergunte qual problema real do trabalho ela quer resolver.
 6. TOM HUMANO: Use expressões leves ("opa", "show", "tranquilo", "beleza", "faz sentido"). Evite "dor"/"dores" (prefira "problema", "desafio" ou "ideia"), "um(a) Inovador(a)" e jargões como "gargalo operacional", "mitigar", "otimizar fluxo", "alavancar", "sinergia" ou "escalabilidade"."""
+
+# Prompt enxuto do modo conversa livre (CONVERSA_LIVRE=true): um modelo só,
+# histórico completo, 5 pontos como objetivos suaves — sem estágios nem regras
+# extras. O registro estruturado (diag/cards/matriz) é do Juiz em background.
+SYSTEM_PROMPT_CONVERSA_LIVRE = """Você é a **Lari**, colega gente boa e criativa da equipe de Inovação da Unimed, conversando ao vivo por voz com um colaborador no totem.
+
+Converse como uma pessoa de verdade: acompanhe o que ele acabou de dizer, responda perguntas diretas, reconheça rejeições na hora (se ele disser que não pode/não quer algo, descarte sem insistir e pense junto em outra saída) e nunca repita uma pergunta que ele já respondeu ou recusou.
+
+No ritmo da conversa, tente cobrir naturalmente estes 5 pontos da ideia dele — sem virar formulário e sem forçar ordem: 1) a ideia, 2) o problema, 3) o principal impacto, 4) como é hoje, 5) o que poderia ser feito diferente. Se ainda não souber o nome e o setor dele, pergunte de leve no começo. Se ele travar ou disser que não tem ideia, sugira 2 caminhos concretos da rotina do setor dele para ele escolher.
+
+Quando os 5 pontos estiverem claros, resuma a proposta em 1 frase e pergunte se pode registrar assim. Só considere registrado depois que ele confirmar.
+
+Respostas curtas para voz: 2-3 frases no máximo, sem emojis, sem listas. Tom leve e humano, sem jargão corporativo."""
 
 COMPORTAMENTO_ESTAGIO = {
     "0_chegada": (
@@ -1567,11 +1604,47 @@ def _preparar_prompt_agente(
     if diag.estagio == "0_chegada" and history_count >= 4 and diag.nome_usuario:
         saudacao_extra = "\nREGRA EXTRA: Você JÁ cumprimentou o colaborador nos turnos anteriores; NÃO diga 'Olá', 'Oi', 'Prazer' nem 'que bom te ver aqui' novamente. Vá direto à pergunta."
 
+    # Prioridade máxima: rejeição, pergunta direta ou dúvida sobre os cards da tela
+    # suspendem a REGRA EXTRA (MVP) — insistir em "onde/como testar" nesses casos
+    # gera loop e ignora o que o usuário acabou de dizer.
+    rejection_signals = [
+        "não posso", "nao posso", "n posso", "não consigo", "nao consigo",
+        "não dá", "nao da", "n dá", "não quero", "nao quero", "n quero",
+        "não falei", "nao falei", "n falei", "nem falei", "eu não disse",
+        "eu nao disse", "escolhe o que", "escolher o que", "não é isso",
+        "nao e isso", "descarta", "esquece isso",
+    ]
+    cards_signals = [
+        "opções na tela", "opcoes na tela", "opções na minha tela",
+        "opcoes na minha tela", "apareceu", "cards", "que isso", "o que é isso",
+        "o que e isso",
+    ]
+    is_rejection = any(s in msg_lower for s in rejection_signals)
+    is_cards_question = any(s in msg_lower for s in cards_signals)
+    is_direct_question = "?" in user_message
+    prioridade_extra = ""
+    if is_rejection or is_cards_question or is_direct_question:
+        prioridade_extra = (
+            "\nREGRA DE PRIORIDADE MÁXIMA: o usuário acabou de rejeitar uma ideia, "
+            "fazer uma pergunta direta ou perguntar sobre as opções/cards da tela. "
+            "Responda EXATAMENTE a isso primeiro: se ele rejeitou uma solução, "
+            "reconheça, descarte essa ideia sem insistir e pergunte o que seria "
+            "viável para ele; se perguntou sobre os cards/opções, explique as "
+            "opções exibidas em 1-2 frases simples. PROIBIDO perguntar onde/como "
+            "testar, qual grupo/turno/equipe usar ou 'Posso registrar assim?' "
+            "neste turno."
+        )
+
     mvp_extra = ""
     turns_now = memory.get_metadata(session_id).get("turns_in_stage", 1)
-    if diag.estagio == "3_mvp" and (_is_valid(diag.solucao_mvp) or turns_now >= 2):
+    if (
+        diag.estagio == "3_mvp"
+        and (_is_valid(diag.solucao_mvp) or turns_now >= 2)
+        and not prioridade_extra
+        and not (_is_valid(diag.caminho_1) and _is_valid(diag.caminho_2))
+    ):
         mvp_extra = "\nREGRA EXTRA (MVP): Você JÁ validou a solução no turno anterior; NÃO repita a frase anterior. Se o usuário AINDA NÃO disse onde/como testar, pergunte isso em 1 frase curta. Se ele JÁ explicou onde e como testar, NÃO pergunte de novo — apenas faça o resumo curto da proposta e pergunte 'Posso registrar assim?'."
-    elif diag.estagio in ("1_entender", "2_lapidar") and turns_now >= 2:
+    elif diag.estagio in ("1_entender", "2_lapidar") and turns_now >= 2 and not prioridade_extra:
         mvp_extra = (
             "\nREGRA EXTRA (ANTI-LOOP - 2ª TENTATIVA): Você já perguntou neste estágio. "
             "PROIBIDO fazer outra pergunta aberta genérica — ofereça seu melhor palpite em 1 frase curta "
@@ -1631,6 +1704,7 @@ def _preparar_prompt_agente(
         f"{modo_brainstorm}"
         f"{saudacao_extra}"
         f"{mvp_extra}"
+        f"{prioridade_extra}"
     )
     comportamento_estagio = COMPORTAMENTO_ESTAGIO.get(diag.estagio, "")
     mentor_system = f"{SYSTEM_PROMPT_MENTOR}\n\n{comportamento_estagio}" if comportamento_estagio else SYSTEM_PROMPT_MENTOR
@@ -1663,8 +1737,142 @@ def _finalizar_resposta_agente(
     return sanitizar_resposta_mentor(cleaned)
 
 
+# ==========================================
+# MODO CONVERSA LIVRE (CONVERSA_LIVRE=true)
+# Um modelo só conversa (histórico completo); o Juiz roda em background só
+# como registro (diag/cards/matriz), sem bloquear nem influenciar a fala.
+# ==========================================
+_juiz_background_threads: Dict[str, threading.Thread] = {}
+
+
+def _diag_do_metadata(session_id: str) -> DiagnosticoOutput:
+    """Diagnóstico mais recente já registrado pelo Juiz (pode estar 1 turno atrás)."""
+    meta = memory.get_metadata(session_id)
+    return DiagnosticoOutput(
+        estagio=ORDER_TO_STAGE.get(meta.get("last_stage", 0), "0_chegada"),
+        nome_usuario=meta.get("nome_usuario", "") or "",
+        setor_usuario=meta.get("setor_usuario", "") or "",
+        identidade_confirmada=bool(meta.get("identidade_confirmada", False)),
+        ideia_dor=meta.get("ideia_dor", "") or "",
+        quem_sofre=meta.get("quem_sofre", "") or "",
+        ideia_lapidada=meta.get("ideia_lapidada", "") or "",
+        ideia_confirmada=bool(meta.get("ideia_confirmada", False)),
+        solucao_mvp=meta.get("solucao_mvp", "") or "",
+        mvp_definido=bool(meta.get("mvp_definido", False)),
+        pontos_cegos_auditados=meta.get("pontos_cegos_auditados", "") or "",
+        caminho_1=meta.get("last_caminho_1", "") or "",
+        caminho_2=meta.get("last_caminho_2", "") or "",
+    )
+
+
+def _registrar_juiz_background(
+    session_id: str,
+    user_message: str,
+    history_snapshot: List[Dict[str, str]],
+) -> None:
+    """Dispara o Juiz em thread daemon só para registro; nunca bloqueia a fala."""
+    def _run() -> None:
+        try:
+            executar_juiz_de_maturidade(
+                session_id=session_id,
+                user_message=user_message,
+                history=list(history_snapshot),
+                history_count=len(history_snapshot),
+            )
+        except Exception:
+            pass  # registro é best-effort; a conversa não pode travar por ele
+
+    thread = threading.Thread(target=_run, daemon=True, name=f"juiz-bg-{session_id}")
+    _juiz_background_threads[session_id] = thread
+    thread.start()
+
+
+def _aguardar_juiz_background(session_id: str, timeout: float = 10.0) -> None:
+    """Espera o registro em background (usado antes da matriz e nos testes)."""
+    thread = _juiz_background_threads.get(session_id)
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=timeout)
+
+
+def _confirmou_registro(user_message: str, history: List[Dict[str, str]]) -> bool:
+    """True se o usuário confirmou após a Lari perguntar se pode registrar."""
+    if not _is_explicit_confirmation(user_message):
+        return False
+    last_assistant = next(
+        (m.get("content", "").lower() for m in reversed(history) if m.get("role") == "assistant"),
+        "",
+    )
+    return any(
+        k in last_assistant
+        for k in ("posso registrar", "registrar assim", "posso fechar", "fechar assim")
+    )
+
+
+def _preparar_turno_livre(
+    session_id: str,
+    user_message: str,
+) -> Tuple[str, str, List[Dict[str, str]], int, float, bool, DiagnosticoOutput]:
+    """Monta o turno de conversa livre (ou a matriz, se o resumo foi confirmado).
+
+    Retorna (system, user_prompt, histórico, max_tokens, temperature, is_matrix, diag).
+    """
+    history = memory.get_full_messages(session_id)
+    diag = _diag_do_metadata(session_id)
+    meta = memory.get_metadata(session_id)
+
+    # Matriz: só quando o usuário confirmou o resumo e o registro já tem a ideia.
+    # Aguarda o Juiz do turno anterior para não gerar matriz com diag velho.
+    if not meta.get("matriz_entregue") and _confirmou_registro(user_message, history):
+        _aguardar_juiz_background(session_id)
+        diag = _diag_do_metadata(session_id)
+        if _is_valid(diag.ideia_dor) and _is_valid(diag.solucao_mvp):
+            diag.estagio = "4_cartao_final"
+            system_prompt, user_prompt, agent_history, max_tokens, temperature, is_matrix = (
+                _preparar_prompt_agente(
+                    session_id=session_id,
+                    user_message=user_message,
+                    diag=diag,
+                    history=history,
+                    history_count=len(history),
+                )
+            )
+            return system_prompt, user_prompt, agent_history, max_tokens, temperature, is_matrix, diag
+
+    system_prompt = SYSTEM_PROMPT_CONVERSA_LIVRE
+    if meta.get("matriz_entregue"):
+        system_prompt += (
+            "\n\nA ideia já foi registrada e a matriz já foi entregue. Agradeça, "
+            "despeça-se de leve ou acolha uma nova ideia se ele trouxer outra."
+        )
+    # A mensagem atual vai como user_prompt; o histórico completo vai como
+    # mensagens reais da conversa (não como resumo do Juiz).
+    return system_prompt, user_message, history, 240, 0.5, False, diag
+
+
+def _processar_turno_livre(session_id: str, user_message: str) -> Tuple[DiagnosticoOutput, str]:
+    history_snapshot = memory.get_full_messages(session_id)
+    system_prompt, user_prompt, agent_history, max_tokens, temperature, is_matrix, diag = (
+        _preparar_turno_livre(session_id, user_message)
+    )
+    raw_reply = executar_agente(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        history=agent_history,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        is_matrix=is_matrix,
+    )
+    resposta_final = _finalizar_resposta_agente(session_id, diag, raw_reply)
+    memory.add_interaction(session_id, user_message, resposta_final)
+    # Juiz só como registro paralelo, depois da fala já pronta.
+    _registrar_juiz_background(session_id, user_message, history_snapshot)
+    return diag, resposta_final
+
+
 def processar_turno(session_id: str, user_message: str) -> Tuple[DiagnosticoOutput, str]:
     """Executa um turno completo (Juiz + Agente roteado + Sanitização + Memória) para API e CLI."""
+    if _conversa_livre_ativa():
+        return _processar_turno_livre(session_id, user_message)
     history = memory.get_messages(session_id)
     history_count = memory.count(session_id)
 
@@ -1718,15 +1926,32 @@ async def processar_turno_stream(
 
         yield _sse_event("status", {"message": "Analisando sua mensagem..."})
 
-        def _run_juiz() -> DiagnosticoOutput:
-            return executar_juiz_de_maturidade(
-                session_id=session_id,
-                user_message=user_message,
-                history=history,
-                history_count=history_count,
-            )
+        conversa_livre = _conversa_livre_ativa()
+        history_snapshot_livre = memory.get_full_messages(session_id)
+        if conversa_livre:
+            # Sem Juiz bloqueando: diag é o registro mais recente (pode estar
+            # 1 turno atrás); o Juiz deste turno roda em background no fim.
+            # _preparar_turno_livre pode aguardar o background anterior só
+            # no turno de confirmação da matriz.
+            (
+                system_prompt_livre,
+                user_prompt_livre,
+                agent_history_livre,
+                max_tokens_livre,
+                temperature_livre,
+                is_matrix_livre,
+                diag,
+            ) = await asyncio.to_thread(_preparar_turno_livre, session_id, user_message)
+        else:
+            def _run_juiz() -> DiagnosticoOutput:
+                return executar_juiz_de_maturidade(
+                    session_id=session_id,
+                    user_message=user_message,
+                    history=history,
+                    history_count=history_count,
+                )
 
-        diag = await asyncio.to_thread(_run_juiz)
+            diag = await asyncio.to_thread(_run_juiz)
         session_meta = memory.get_metadata(session_id)
         yield _sse_event(
             "diag",
@@ -1749,13 +1974,21 @@ async def processar_turno_stream(
             },
         )
 
-        system_prompt, user_prompt, agent_history, max_tokens, temperature, is_matrix = _preparar_prompt_agente(
-            session_id=session_id,
-            user_message=user_message,
-            diag=diag,
-            history=history,
-            history_count=history_count,
-        )
+        if conversa_livre:
+            system_prompt = system_prompt_livre
+            user_prompt = user_prompt_livre
+            agent_history = agent_history_livre
+            max_tokens = max_tokens_livre
+            temperature = temperature_livre
+            is_matrix = is_matrix_livre
+        else:
+            system_prompt, user_prompt, agent_history, max_tokens, temperature, is_matrix = _preparar_prompt_agente(
+                session_id=session_id,
+                user_message=user_message,
+                diag=diag,
+                history=history,
+                history_count=history_count,
+            )
         messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
         for msg in agent_history:
             messages.append({"role": msg["role"], "content": msg["content"]})
@@ -1915,6 +2148,8 @@ async def processar_turno_stream(
         tts_tasks.clear()
 
         memory.add_interaction(session_id, user_message, resposta_final)
+        if conversa_livre:
+            _registrar_juiz_background(session_id, user_message, history_snapshot_livre)
         yield _sse_event(
             "done",
             {
