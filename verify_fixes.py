@@ -908,6 +908,62 @@ def test_21_conversa_livre_modelo_unico():
             os.environ["CONVERSA_LIVRE"] = prev_env
 
 
+def test_22_textao_conversa_livre_cortado():
+    # Regressão da foto do Caio: textão com ~8 perguntas coladas, resumo e
+    # "Posso registrar assim?" numa fala só, ainda no começo da conversa.
+    textao = (
+        "Entendo, Caio. Isso faz com que o RH perca tempo e que os novos "
+        "colaboradores não se sintam bem acolhidos. Como costuma ser o processo "
+        "hoje, passo a passo?Quando isso acontece, o que costuma acontecer com "
+        "o novo colaborador? Ele fica desorientado? E quanto aos profissionais "
+        "que são retirados, como isso afeta o trabalho deles?Como vocês "
+        "organizam a integração hoje? Se pudesse mudar algo, o que você "
+        "gostaria de ver diferente no processo?Resumo: Criar um programa de "
+        "integração mais enxuto. Posso registrar assim?"
+    )
+    saida = main.sanitizar_resposta_mentor(textao)
+    assert saida.count("?") <= 1, saida
+    assert len(main._dividir_frases(saida)) <= 2, saida
+    assert "registrar" not in saida.lower(), saida
+    assert "?Q" not in saida and "  " not in saida, saida
+
+    # Corte do streaming atinge o limite sem exibir o resto.
+    prefixo, limite = main._corte_stream_curto(textao)
+    assert limite is True and prefixo.count("?") <= 1, prefixo
+    assert len(main._dividir_frases(prefixo)) <= 2, prefixo
+
+    # Teto de tokens da fala curta é respeitado (sem piso inflando).
+    assert main._tokens_efetivos(120, is_matrix=False) == 120
+    assert main._tokens_efetivos(120, is_matrix=True) >= 1024
+    assert main._tokens_efetivos(450, is_matrix=False, require_json=True) >= 450
+    assert "UMA única pergunta por vez" in main.SYSTEM_PROMPT_CONVERSA_LIVRE
+
+    # E2E conversa livre com mock textão: saída final curta.
+    mock = MockLLM()
+    main.chamar_groq_com_fallback = mock
+    sid = "t22"
+    main.memory.clear_session(sid)
+    prev_env = os.environ.get("CONVERSA_LIVRE")
+    try:
+        os.environ["CONVERSA_LIVRE"] = "true"
+        mock.agent_reply = textao
+        mock.queue_juiz(estagio="1_entender", nome_usuario="Caio", setor_usuario="RH")
+        _, resposta = main.processar_turno(
+            sid, "Sou o Caio do RH, a integração de novos colaboradores é lenta"
+        )
+        main._aguardar_juiz_background(sid)
+        assert resposta.count("?") <= 1, resposta
+        assert len(main._dividir_frases(resposta)) <= 2, resposta
+        assert "registrar" not in resposta.lower(), resposta
+        # max_tokens pedido à Lari livre é curto.
+        assert mock.calls[0]["max_tokens"] <= 120, mock.calls[0]["max_tokens"]
+    finally:
+        if prev_env is None:
+            os.environ.pop("CONVERSA_LIVRE", None)
+        else:
+            os.environ["CONVERSA_LIVRE"] = prev_env
+
+
 def run_all():
     _ensure_dummy_client()
     tests = [
@@ -933,6 +989,7 @@ def run_all():
         test_19_stt_endpoint,
         test_20_rejeicao_e_cards_suspendem_mvp_extra,
         test_21_conversa_livre_modelo_unico,
+        test_22_textao_conversa_livre_cortado,
     ]
     orig_fn = main.chamar_groq_com_fallback
     try:

@@ -346,9 +346,9 @@ Converse como uma pessoa de verdade: acompanhe o que ele acabou de dizer, respon
 
 No ritmo da conversa, tente cobrir naturalmente estes 5 pontos da ideia dele — sem virar formulário e sem forçar ordem: 1) a ideia, 2) o problema, 3) o principal impacto, 4) como é hoje, 5) o que poderia ser feito diferente. Se ainda não souber o nome e o setor dele, pergunte de leve no começo. Se ele travar ou disser que não tem ideia, sugira 2 caminhos concretos da rotina do setor dele para ele escolher.
 
-Quando os 5 pontos estiverem claros, resuma a proposta em 1 frase e pergunte se pode registrar assim. Só considere registrado depois que ele confirmar.
+Quando os 5 pontos estiverem claros E o colaborador tiver participado de cada um, resuma a proposta em 1 frase e pergunte se pode registrar assim. Só considere registrado depois que ele confirmar. NUNCA resuma nem proponha registrar antes de cobrir os pontos com ele — e nunca invente a solução por ele para fechar a conversa.
 
-Respostas curtas para voz: 2-3 frases no máximo, sem emojis, sem listas. Tom leve e humano, sem jargão corporativo."""
+REGRA DURA DE TAMANHO: no máximo 2 frases curtas por resposta e UMA única pergunta por vez. Faça uma pergunta, pare e espere a resposta dele. É proibido emendar várias perguntas, despejar o roteiro inteiro ou juntar pergunta + resumo + "posso registrar assim?" na mesma fala. Sem emojis, sem listas. Tom leve e humano, sem jargão corporativo."""
 
 COMPORTAMENTO_ESTAGIO = {
     "0_chegada": (
@@ -608,6 +608,17 @@ def _parse_retry_after(err: Exception, default: float = 6.0) -> float:
     return val
 
 
+def _tokens_efetivos(max_tokens: int, is_matrix: bool, require_json: bool = False) -> int:
+    """Respeita o teto pedido na fala curta (antes pisos de 400-600 inflavam
+    um pedido de 120/240 tokens e o modelo despejava um textão). Piso só
+    para matriz e para JSON do Juiz, que precisam de espaço."""
+    if is_matrix:
+        return max(max_tokens, 1024)
+    if require_json:
+        return max(max_tokens, 450)
+    return max_tokens
+
+
 def chamar_ollama(
     messages: List[Dict[str, str]],
     max_tokens: int = 512,
@@ -623,7 +634,7 @@ def chamar_ollama(
         "think": False,
         "options": {
             "temperature": temperature,
-            "num_predict": max(max_tokens, 1024) if is_matrix else max(max_tokens, 400),
+            "num_predict": _tokens_efetivos(max_tokens, is_matrix, require_json),
         },
     }
     if require_json:
@@ -664,7 +675,7 @@ def chamar_litellm(
         "model": LITELLM_MODEL,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": max(max_tokens, 1024) if is_matrix else max(max_tokens, 500),
+        "max_tokens": _tokens_efetivos(max_tokens, is_matrix, require_json),
     }
     if LITELLM_REASONING_EFFORT:
         payload["reasoning_effort"] = LITELLM_REASONING_EFFORT
@@ -742,7 +753,7 @@ def chamar_groq_com_fallback(
                 else:
                     eff_tokens = min(max_tokens, 250)
             else:
-                eff_tokens = max(max_tokens, 900) if is_matrix else max(max_tokens, 600)
+                eff_tokens = _tokens_efetivos(max_tokens, is_matrix, require_json)
 
             for api_client in api_clients:
                 use_json_format = require_json
@@ -801,7 +812,7 @@ def chamar_ollama_stream(
         "think": False,
         "options": {
             "temperature": temperature,
-            "num_predict": max(max_tokens, 1024) if is_matrix else max(max_tokens, 400),
+            "num_predict": _tokens_efetivos(max_tokens, is_matrix, False),
         },
     }
 
@@ -854,7 +865,7 @@ def chamar_litellm_stream(
         "model": LITELLM_MODEL,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": max(max_tokens, 1024) if is_matrix else max(max_tokens, 500),
+        "max_tokens": _tokens_efetivos(max_tokens, is_matrix, False),
         "stream": True,
     }
     if LITELLM_REASONING_EFFORT:
@@ -921,7 +932,7 @@ def chamar_groq_stream(
             if "qwen" in model_name.lower():
                 eff_tokens = min(max_tokens, 750) if is_matrix else min(max_tokens, 250)
             else:
-                eff_tokens = max(max_tokens, 900) if is_matrix else max(max_tokens, 600)
+                eff_tokens = _tokens_efetivos(max_tokens, is_matrix, False)
 
             for api_client in api_clients:
                 for attempt in range(2):
@@ -1078,21 +1089,71 @@ def sanitizar_saida_geral(texto: str) -> str:
     return clean
 
 
+_FRASE_RE = re.compile(r"[^.!?…]+(?:[.!?…]+|$)")
+
+
+def _normalizar_espacos(texto: str) -> str:
+    """Espaço após pontuação e espaços colapsados (modelo cola '?Quando')."""
+    clean = re.sub(r"([.!?…])(?=[^\s.!?…])", r"\1 ", texto or "")
+    return re.sub(r"\s+", " ", clean).strip()
+
+
+def _dividir_frases(texto: str) -> List[str]:
+    return [f.strip() for f in _FRASE_RE.findall(_normalizar_espacos(texto)) if f.strip()]
+
+
+def limitar_resposta_curta(texto: str, max_frases: int = 2) -> str:
+    """Trava determinística anti-textão: no máximo `max_frases` frases e 1 pergunta.
+
+    Corta em fronteira de frase (nunca no meio), para na primeira pergunta
+    (não deixa a Lari responder a própria pergunta nem emendar outra) e
+    descarta resumo/'posso registrar' que venha colado depois das perguntas.
+    """
+    frases = _dividir_frases(texto)
+    mantidas: List[str] = []
+    for frase in frases:
+        if len(mantidas) >= max_frases:
+            break
+        mantidas.append(frase)
+        if "?" in frase:
+            break
+    return " ".join(mantidas).strip()
+
+
+def _corte_stream_curto(texto: str, max_frases: int = 2) -> Tuple[str, bool]:
+    """Prefixo exibível do streaming + True se o limite já foi atingido.
+
+    Frase incompleta no fim só é exibida enquanto ainda cabe no limite;
+    ao completar a 2ª frase ou a 1ª pergunta, sinaliza para parar o stream
+    (o textão nem chega a aparecer na tela nem ir para o TTS).
+    """
+    # Preserva o texto original (espaços inclusive) para o delta do stream
+    # ser um fatiamento exato do que já foi exibido; a normalização de
+    # espaços acontece na resposta final (evento replace).
+    partes = re.findall(r"[^.!?…]+[.!?…]+\s*|[^.!?…]+$", texto or "")
+    mantidas: List[str] = []
+    for parte in partes:
+        if not parte.strip():
+            continue
+        completa = parte.rstrip()[-1] in ".!?…"
+        if len(mantidas) >= max_frases:
+            return "".join(mantidas), True
+        mantidas.append(parte)
+        if completa and ("?" in parte or len(mantidas) >= max_frases):
+            return "".join(mantidas), True
+    return "".join(mantidas), False
+
+
 def sanitizar_resposta_mentor(texto: str) -> str:
-    """Garante rigorosamente 1 único '?' por resposta do Mentor."""
-    clean = (texto or "").strip()
+    """Máximo 2 frases curtas e 1 único '?' por resposta do Mentor/conversa livre."""
+    clean = _normalizar_espacos(texto or "")
     if not clean:
         return "Qual seria o passo mais simples para resolver esse problema usando o que vocês já têm hoje?"
 
     if clean.count("?") > 1:
         clean = re.sub(r"(?i)(tudo bem|como vai|boa tarde|bom dia|boa noite)\s*\?", r"\1!", clean)
 
-    if clean.count("?") > 1:
-        last_q = clean.rfind("?")
-        prefix = clean[:last_q].replace("?", ".")
-        clean = prefix + clean[last_q:]
-
-    return clean
+    return limitar_resposta_curta(clean, max_frases=2)
 
 
 def executar_juiz_de_maturidade(
@@ -1732,7 +1793,7 @@ def _finalizar_resposta_agente(
                         upd["pontos_cegos_auditados"] = pc_val
             memory.update_metadata(session_id, upd)
         return cleaned
-    if diag.estagio == "5_encerramento":
+    if diag.estagio == "5_encerramento" and not _conversa_livre_ativa():
         return cleaned
     return sanitizar_resposta_mentor(cleaned)
 
@@ -1846,7 +1907,7 @@ def _preparar_turno_livre(
         )
     # A mensagem atual vai como user_prompt; o histórico completo vai como
     # mensagens reais da conversa (não como resumo do Juiz).
-    return system_prompt, user_message, history, 240, 0.5, False, diag
+    return system_prompt, user_message, history, 120, 0.5, False, diag
 
 
 def _processar_turno_livre(session_id: str, user_message: str) -> Tuple[DiagnosticoOutput, str]:
@@ -2022,12 +2083,12 @@ async def processar_turno_stream(
         streamed_text = ""
         emit_seq = 0
 
-        def _schedule_tts(frase: str):
+        def _schedule_tts(frase: str, ignorar_stop: bool = False):
             if not tts_active or not frase:
                 return
 
             def _run_tts(f: str = frase):
-                if stop_event.is_set():
+                if stop_event.is_set() and not ignorar_stop:
                     return b"", ""
                 return audio_service.sintetizar_frase(f, voice=voice)
 
@@ -2101,14 +2162,32 @@ async def processar_turno_stream(
                     else:
                         emit_delta = delta
 
+                    if emit_delta and not is_matrix:
+                        # Trava anti-textão no streaming: só exibe/fala até
+                        # 2 frases ou a 1ª pergunta; depois para o produtor.
+                        candidato = streamed_text + emit_delta
+                        prefixo, limite_atingido = _corte_stream_curto(candidato)
+                        emit_delta = (
+                            prefixo[len(streamed_text):]
+                            if len(prefixo) > len(streamed_text)
+                            else ""
+                        )
+                        # streamed_text pode ter espaço final que o prefixo
+                        # normalizado não tem; nesse caso nada novo a emitir.
+                        if limite_atingido:
+                            cutoff_hit = True
+
                     if emit_delta:
                         streamed_text += emit_delta
                         yield _sse_event("token", {"delta": emit_delta})
                         if tts_active:
                             for frase in sentence_buffer.feed(emit_delta):
-                                _schedule_tts(frase)
+                                _schedule_tts(frase, ignorar_stop=cutoff_hit)
 
                     if cutoff_hit:
+                        # Só agora para o produtor/TTS futuros: antes disso
+                        # o stop cancelaria o áudio da última frase exibida.
+                        stop_event.set()
                         stream_done = True
                         queue_task = None
                     else:
@@ -2122,7 +2201,7 @@ async def processar_turno_stream(
         if tts_active:
             rest = sentence_buffer.flush()
             if rest:
-                _schedule_tts(rest)
+                _schedule_tts(rest, ignorar_stop=True)
 
         resposta_final = _finalizar_resposta_agente(session_id, diag, raw_accumulated)
         if resposta_final != streamed_text:
